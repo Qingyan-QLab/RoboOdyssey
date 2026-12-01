@@ -71,6 +71,26 @@ def collection(root, *, require_sequences=True):
 
 
 def select_sequences(source, ids=None):
+    from .archive import is_interface_archive
+    source_path = Path(source).expanduser().resolve()
+    if source_path.is_dir() and not (source_path / 'scene_manifest.json').is_file():
+        archive_folder = source_path / 'sequences' if (source_path / 'sequences').is_dir() else source_path
+        archives = sorted(archive_folder.glob('*.tar'))
+        if archives:
+            from ..artifacts.archive import verify_archive
+            by_id = {}
+            for archive in archives:
+                metadata = verify_archive(archive)['metadata']
+                if metadata.get('kind') != 'sequence':
+                    raise ValueError('sequence selection requires sequence archives')
+                by_id.setdefault(metadata['sequence_id'], []).append(archive)
+            if ids is None:
+                return archives
+            if len(ids) != len(set(ids)) or not ids:
+                raise ValueError('select distinct sequence IDs')
+            if any(len(by_id.get(sid, [])) != 1 for sid in ids):
+                raise ValueError('sequence ID is absent or spans revisions; select individual archive files')
+            return [by_id[sid][0] for sid in ids]
     root = dataset_root(source)
     if not (root/'scene_manifest.json').is_file():
         manifest = read(root/'dataset_manifest.json')
@@ -84,6 +104,8 @@ def select_sequences(source, ids=None):
     unknown = set(selected)-set(index['sequences'])
     if unknown:
         raise ValueError('unknown sequences: '+', '.join(sorted(unknown)))
+    if source_path.is_file() and is_interface_archive(source_path, kind='sequence'):
+        return [source_path]
     return [inside(root, index['sequences'][sid]['manifest']).parent for sid in selected]
 
 

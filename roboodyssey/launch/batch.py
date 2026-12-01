@@ -88,9 +88,10 @@ def build_plan(config, *, base=None):
             raise ValueError('duplicate batch job id')
         ids.add(job_id)
         source = load_sequence((base/Path(spec['dataset'])).resolve(), sequence_id=spec.get('sequence_id'))
+        source_path = getattr(source, 'archive_source', source.root)
         validate_scene_robot(source, robot.identity(), require_declared=bool(options.get('official')))
         identity = {key: source.manifest[key] for key in ('scene_id', 'sequence_id', 'scene_reference')}
-        argv = [executable, '-m', 'roboodyssey.run', '--dataset', str(source.root),
+        argv = [executable, '-m', 'roboodyssey.run', '--dataset', str(source_path),
                 '--agent-cmd', shlex.join(agent)]
         for key, value in options.items():
             if key in BOOL_OPTIONS:
@@ -98,7 +99,7 @@ def build_plan(config, *, base=None):
                     argv.append('--'+key.replace('_', '-'))
             else:
                 argv += ['--'+key.replace('_', '-'), str(value)]
-        jobs.append({'id': job_id, 'dataset': str(source.root), 'identity': identity,
+        jobs.append({'id': job_id, 'dataset': str(source_path), 'identity': identity,
                      'dataset_manifest_sha256': sha256_file(source.root/'dataset_manifest.json'),
                      'simulation_asset_available': source.version.asset_path() is not None,
                      'argv': argv, 'state': 'pending', 'attempts': []})

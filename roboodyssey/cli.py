@@ -66,6 +66,8 @@ def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     commands = {
         'run': ('run', {}, 'run the benchmark'),
+        'archive-check': ('artifacts.archive', {'check_only': True}, 'read back and verify an entire result archive'),
+        'archive-list': ('artifacts.archive', {'catalog_only': True}, 'rebuild the review index from verified archive files'),
         'validate': ('validation.dataset', {}, 'CPU dataset/archive/collection validation'),
         'analyze': ('reporting.analyze', {}, 'CPU repair, score and reset reports'),
         'compare': ('reporting.compare', {}, 'compare explicitly paired runs with matching evaluation conditions'),

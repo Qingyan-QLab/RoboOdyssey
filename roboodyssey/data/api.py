@@ -1,7 +1,7 @@
 """Public CPU-only readers for the current shared scene/sequence contract."""
 from pathlib import Path
 
-from .archive import dataset_root
+from .archive import claim_workspace, dataset_root
 from .frozen import SceneVersion, SequenceData, collection, inside, read, select_sequences
 
 CURRENT_FORMAT = {'schema_version': 5, 'layout_version': 2,
@@ -22,6 +22,7 @@ def load_scene(source, *, revision=None):
         scene = source
     else:
         root = dataset_root(source)
+        workspace = claim_workspace(root)
         if (root/'scene_version.json').is_file():
             scene = SceneVersion.from_directory(root)
         elif (root/'dataset_manifest.json').is_file():
@@ -32,6 +33,9 @@ def load_scene(source, *, revision=None):
             if selected not in index['versions']:
                 raise ValueError('unknown scene revision: '+str(selected))
             scene = SceneVersion(root, selected, expected_hash=index['versions'][selected]['sha256'])
+        if workspace is not None:
+            scene._archive_workspace = workspace
+            scene.archive_source = workspace.scene_source
     if revision is not None and scene.revision != revision:
         raise ValueError('selected scene revision differs from input')
     return scene
@@ -47,12 +51,17 @@ def load_sequence(source, *, sequence_id=None, scene=None):
         result = source.load()
     else:
         root = dataset_root(source)
+        workspace = claim_workspace(root)
         if (root/'scene_manifest.json').is_file():
             paths = select_sequences(root, [sequence_id] if sequence_id else None)
             if len(paths) != 1:
                 raise ValueError('collection contains multiple sequences; select sequence_id')
             root = paths[0]
         result = SequenceData(root, scene=load_scene(scene) if scene is not None else None).load()
+        if workspace is not None:
+            result._archive_workspace = result.version._archive_workspace = workspace
+            result.archive_source = workspace.source
+            result.version.archive_source = workspace.scene_source
     if sequence_id is not None and result.manifest['sequence_id'] != sequence_id:
         raise ValueError('selected sequence_id differs from input')
     if scene is not None:

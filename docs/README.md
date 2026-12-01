@@ -3,6 +3,7 @@
 - [架构与调用关系](ARCHITECTURE.md)
 - [独立 Scene／Session 目录或 tar](SCENE_SESSION.md)
 - [发布数据格式](DATA_FORMAT.md)
+- [Builder／DataSynth 归档内容、路径参数与清理边界](ARCHIVE_CONTRACT.md)
 - [运行与实验](LAUNCH.md)
 - [Agent 接入与协议](AGENT_INTEGRATION.md)、[PROTOCOL](PROTOCOL.md)
 - [运行和评分规则](RULES.md)、[输出](OUTPUTS.md)

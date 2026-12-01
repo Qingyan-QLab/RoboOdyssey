@@ -677,7 +677,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
             ),
             lambda: runner._agent_io.close() if runner._agent_io else None,
             lambda: env.close() if env else None,
-            lambda: write_request_audit(runner.output_root) if output else None,
+            lambda: write_request_audit(runner.output_root) if output and runner.write_reports else None,
         ):
             try:
                 cleanup()

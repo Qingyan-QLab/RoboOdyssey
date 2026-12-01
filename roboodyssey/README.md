@@ -15,4 +15,7 @@
 
 公共入口为 `load_scene(source)`、`load_session(source)` 和 `BenchmarkSuite(scene, sessions)`；`source` 是目录或 tar 包。`BenchmarkSuite.interact` 接受通用 Agent 对象和环境工厂，`evaluate` 汇总已记录的证据。已有发布包通过 `load_published_dataset` 读取。
 
+Builder／DataSynth 使用 `archives/scenes/*.tar` 和 `archives/sequences/*.tar` 交付冻结输入，使用 `load_scene`／`load_sequence` 读取。
+序列归档自动绑定共享场景归档，临时展开随读取生命周期清理；归档和审查索引由 `artifacts/archive.py` 提供。Benchmark 输出契约保持原样。
+
 具体资源格式和 Python 示例见 [独立输入指南](../docs/SCENE_SESSION.md)，完整调用链见 [架构说明](../docs/ARCHITECTURE.md)。

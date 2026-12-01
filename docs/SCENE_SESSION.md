@@ -111,17 +111,11 @@ output = suite.interact(agent, "/results/run_001", env_factory)
 summary = suite.evaluate(output)
 ```
 
-数据合成使用同一组已加载输入，由外围生成器实现任务生成：
-
-```python
-from synthesis import synthesize
-
-# generator.generate(scene, session, oracle) 返回 SessionDraft。
-# oracle 是调用方提供的私有策略；Oracle 策略由 DataSynth 或调用方提供。
-new_session = synthesize(generator, scene, sessions[0], oracle, "/data/generated_session")
-```
-
-当前仓库提供导出与校验流程，未内置 Actor SDG 生成器或完整动作 Oracle。`new_session` 可直接交给 `BenchmarkSuite`，不覆盖原 Session。
+场景准备、Session 生成和发布由 SessionBuilder 负责。当前生产流程使用固定场景版本与冻结 sequence，
+通过 Builder 的 `odyssey-sequence-export` 导出序列及其引用场景。
+DataSynth 接收该当前格式，使用 `odyssey-synthesize rollout` 执行 Oracle／噪声／行为策略，
+再用 `odyssey-synthesize export` 导出训练轨迹；它不再提供独立 Scene／Session 资源包生成接口。
+本页的资源型加载与评测接口仍由核心维护，不代表 DataSynth 接受该资源格式作为冻结 sequence。
 
 真实 Isaac 运行可通过 CLI 使用同一加载器。以下 Agent 命令要求先安装 Agent Integrations 仓库：
 

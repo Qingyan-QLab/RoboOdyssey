@@ -3,7 +3,7 @@
 由 `python -m roboodyssey inventory` 生成；`python -m roboodyssey inventory --check` 检查遗漏和过期。
 只维护生成器中的文件用途；目录、链接和主要定义从源码提取。无需同步改写 PROJECT_GUIDE。
 
-本页逐项列出 **159 个源码、配置、文档和测试文件**。
+本页逐项列出 **160 个源码、配置、文档和测试文件**。
 不导入被检查模块，不读取模型、视频或场景资产内容，不启动 Isaac/GPU。
 运行产物/本地文件按末尾目录模板说明，不逐项列出每次实验产生的重复文件。
 
@@ -20,10 +20,10 @@ RoboOdyssey/
 │       └── test.yml
 ├── docs/
 │   ├── validation/
-│   │   ├── navigation_arrival_20261127.md
-│   │   └── pr_integration_20261126.json
+│   │   └── navigation_arrival_20261127.md
 │   ├── AGENT_INTEGRATION.md
 │   ├── ARCHITECTURE.md
+│   ├── ARCHIVE_CONTRACT.md
 │   ├── BATCH.md
 │   ├── DATA_FORMAT.md
 │   ├── EXPECTATIONS_AND_PLAN.md
@@ -40,6 +40,7 @@ RoboOdyssey/
 ├── roboodyssey/
 │   ├── artifacts/
 │   │   ├── __init__.py
+│   │   ├── archive.py
 │   │   └── layout.py
 │   ├── contracts/
 │   │   ├── LICENSE
@@ -236,6 +237,7 @@ RoboOdyssey/
 |---|---|---|
 | [AGENT_INTEGRATION.md](../docs/AGENT_INTEGRATION.md) | 第三方 Agent 接入和适配示例。 | — |
 | [ARCHITECTURE.md](../docs/ARCHITECTURE.md) | 核心、Agent 与合成的依赖关系及调用链。 | — |
+| [ARCHIVE_CONTRACT.md](../docs/ARCHIVE_CONTRACT.md) | 已确认的 Builder／DataSynth 归档目录、包内文件、外部模型结果路径与过程清理约定。 | — |
 | [BATCH.md](../docs/BATCH.md) | 通用批次配置、新尝试重试/停止及严格配对比较用法。 | — |
 | [DATA_FORMAT.md](../docs/DATA_FORMAT.md) | session.tar 发布层级、缓存、版本、共享引用、校验和公开/私有边界。 | — |
 | [EXPECTATIONS_AND_PLAN.md](../docs/EXPECTATIONS_AND_PLAN.md) | 待审阅的职责与改动规划：三库数据约定、公共模块、状态边界及迁移验收。 | — |
@@ -255,7 +257,6 @@ RoboOdyssey/
 | 文件 | 内容 / 作用 | 主要函数 / 类 |
 |---|---|---|
 | [navigation_arrival_20261127.md](../docs/validation/navigation_arrival_20261127.md) | 导航障碍到达规则的 CPU/安装包验收、真实模拟器未通过项与版本边界。 | — |
-| [pr_integration_20261126.json](../docs/validation/pr_integration_20261126.json) | 当前 PR 的 CPU、隔离安装和三库 Isaac 联合验收；含版本、资产身份与可复现命令。 | — |
 
 ### roboodyssey
 
@@ -272,6 +273,7 @@ RoboOdyssey/
 | 文件 | 内容 / 作用 | 主要函数 / 类 |
 |---|---|---|
 | [__init__.py](../roboodyssey/artifacts/__init__.py) | Python 包入口。 Artifacts interfaces. | — |
+| [archive.py](../roboodyssey/artifacts/archive.py) | Builder／DataSynth 共享归档发布、场景去重、完整读回校验及自有过程清理。 | `default_archive_dir`, `compact_summary`, `verify_archive`, `archive_directory`, `write_archive`, `score_result`, `read_scores`, `prune_run` 等 15 个定义 |
 | [layout.py](../roboodyssey/artifacts/layout.py) | 结果布局唯一解析入口；共用 JSON/JSONL、文件与内容哈希、状态和证据引用。 | `sha256_file`, `json_digest`, `read_json_lines`, `write_json`, `read_json`, `local_path`, `safe_id`, `manifest` 等 18 个定义 |
 
 ### roboodyssey/contracts
@@ -301,7 +303,7 @@ RoboOdyssey/
 | [README.md](../roboodyssey/data/README.md) | Scene/Session 加载和发布包读取说明。 | — |
 | [__init__.py](../roboodyssey/data/__init__.py) | Python 包入口。 Public readers for standalone resource bundles and frozen scene revisions. | `load_scene` |
 | [api.py](../roboodyssey/data/api.py) | 当前格式场景、独立 sequence、集合与绑定的公共读取入口。 | `load_scene`, `load_sequence`, `validate_binding` |
-| [archive.py](../roboodyssey/data/archive.py) | 发布 tar 的只读源解析、独立哈希缓存、包内路径与文件类型检查。 | `discover_root`, `dataset_root`, `resource_root`, `scene_source_format` |
+| [archive.py](../roboodyssey/data/archive.py) | 归档目录接口、场景自动绑定、随读取生命周期清理的临时展开；旧发布包解析。 | `claim_workspace`, `cleanup_archive_inputs`, `is_interface_archive`, `discover_root`, `dataset_root`, `resource_root`, `scene_source_format` |
 | [frozen.py](../roboodyssey/data/frozen.py) | 场景/版本/序列 manifest、共享资源、冻结契约校验和最小 mutation 上下文；不编译任务。 | `read`, `identity`, `inside`, `check_file`, `inventory`, `collection`, `select_sequences`, `SceneVersion` 等 9 个定义 |
 | [sources.py](../roboodyssey/data/sources.py) | 独立 Scene/Session 加载器、外部数据适配与 BenchmarkSuite。 | `SceneSpec`, `SessionSpec`, `load_scene`, `load_session`, `ExternalDataset`, `BenchmarkSuite`, `load_published_dataset` |
 
@@ -508,7 +510,8 @@ Importing this package or answers does not import restools or Isaac. | — |
 
 | 目录 / 文件 | 内容与维护方式 |
 |---|---|
-| `results/<experiment-or-run>/` | 实验配置、来源、状态、序列、Session 原始证据、视频和可重建报告；逐文件定义见 [OUTPUTS.md](OUTPUTS.md)。历史结果保留原格式，实验/整理说明随各自结果归档。 |
+| 仓库外 `archives/`、`work/` | Builder／DataSynth 共享冻结输入与最终结果；两库的工作过程在逐序列归档校验后清理。目录与包内文件见 [ARCHIVE_CONTRACT.md](ARCHIVE_CONTRACT.md)。 |
+| 本地 `results/`（诊断） | 显式保留的运行证据；不提交 GitHub。详情见 [OUTPUTS.md](OUTPUTS.md)。 |
 | 外部数据目录（可选本地 `dataset/`、`dataset_downloads/`） | 数据由使用者提供，通过 --dataset/配置指定；不随源码分发或生成。 |
 | `.venv/`、`*.egg-info/`、`build/`、`dist/` | 可重建的安装/打包文件。 |
 | `__pycache__/`、`.pytest_cache/`、`.cache/`、`*.py[cod]` | 可重建缓存，不属于项目接口。 |
