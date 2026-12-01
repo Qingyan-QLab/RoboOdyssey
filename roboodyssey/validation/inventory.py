@@ -11,7 +11,6 @@ DOCUMENT = 'docs/FILE_MAP.md'
 PURPOSES = {
     'tests/test_pr4_runtime_integration.py': '协议迁移、显式外部 Agent、独立场景本体及传感器插件共存回归。',
     'tests/test_data_api_compatibility.py': 'SceneSpec 与 SceneVersion 公共入口分派、tar、哈希与混合格式拒绝回归。',
-    'docs/validation/pr_integration_20261126.json': '当前 PR 的 CPU、隔离安装和三库 Isaac 联合验收；含版本、资产身份与可复现命令。',
     '.gitattributes': '保留固定 SHA-256 的生成 USD 层字节，仅豁免这些资产的文件末尾空行检查。',
     '.gitignore': '实验结果、本地配置、环境、缓存和资产的版本控制排除规则。',
     '.github/workflows/test.yml': 'GitHub Actions 的完整独立 CPU 回归、视频工具安装与清单检查。',
@@ -32,6 +31,7 @@ PURPOSES = {
     'docs/MOTION.md': '运动策略现状审计与 Stretch 预期设计：动作适配、碰撞、抓放、评分及分阶段验收。',
     'docs/EXPECTATIONS_AND_PLAN.md': '待审阅的职责与改动规划：三库数据约定、公共模块、状态边界及迁移验收。',
     'docs/OUTPUTS.md': '实验/运行/Session 的输出文件、证据引用和当前布局契约。',
+    'docs/ARCHIVE_CONTRACT.md': '已确认的 Builder／DataSynth 归档目录、包内文件、外部模型结果路径与过程清理约定。',
     DOCUMENT: '自动生成的完整源码目录、文件用途。',
     '11.23重要框架改进说明.md': '框架改造目标、阶段、兼容与验收记录。',
     'docs/ARCHITECTURE.md': '核心、Agent 与合成的依赖关系及调用链。',
@@ -50,6 +50,7 @@ PURPOSES = {
     'roboodyssey/interaction/protocol.py': 'Agent 响应校验、协议版本、允许动作及统一动作名称读取。',
     'roboodyssey/interaction/protocol_schema.json': 'Agent JSON 消息的机器可读结构。',
     'roboodyssey/artifacts/layout.py': '结果布局唯一解析入口；共用 JSON/JSONL、文件与内容哈希、状态和证据引用。',
+    'roboodyssey/artifacts/archive.py': 'Builder／DataSynth 共享归档发布、场景去重、完整读回校验及自有过程清理。',
     'roboodyssey/evaluation/requests.py': 'v5 完整请求的运行时 GT 判定与任务计分。',
     'roboodyssey/evaluation/navigation.py': '实际任务起点网格的带权最短路、机器人半径、目标区域和有序路线动态规划。',
     'roboodyssey/evaluation/transfer.py': '搬运剩余交付成本、真实抓放约束、可移除占据网格与进展乘效率评分。',
@@ -92,9 +93,14 @@ PURPOSES = {
     'tests/test_project_workflow.py': '结构化输出、统一入口、源码清单、分析和托管进程生命周期回归。',
     'tests/test_scene_sequences.py': '场景多序列选择、隔离进程及集合汇总回归。',
     'tests/test_task_diagnostics.py': '正式分、目标顺序、导航距离、路径及 reset 诊断回归。',
+    'tests/test_navigation_arrival.py': '隔墙、门洞、窄缝、物体接近与地点路径距离的统一到达区域回归。',
+    'tests/test_arrival_snapshot.py': '目标障碍层生成、支撑物、墙体重叠及实际环境地图一致性回归。',
+    'tests/test_arrival_replay.py': '新旧到达规则、已完成排除及在线/离线成功证据一致性回归。',
+    'tests/test_arrival_runtime.py': '真实请求运行器的障碍到达、派发排除、证据保存与复评分回归。',
+    'docs/validation/navigation_arrival_20261127.md': '导航障碍到达规则的 CPU/安装包验收、真实模拟器未通过项与版本边界。',
     'tests/test_evaluation_metrics.py': '部分得分、绕路/墙体/目标顺序、reset 计费、参考哈希及新旧评分回归。',
     'tests/test_transfer_metrics.py': '搬运连续进展、抓放范围/偏移、错误放置、绕路/reset、参考保存和证据完整性回归。',
-    'roboodyssey/data/archive.py': '发布 tar 的只读源解析、独立哈希缓存、包内路径与文件类型检查。',
+    'roboodyssey/data/archive.py': '归档目录接口、场景自动绑定、随读取生命周期清理的临时展开；旧发布包解析。',
     'roboodyssey/data/frozen.py': '场景/版本/序列 manifest、共享资源、冻结契约校验和最小 mutation 上下文；不编译任务。',
     'docs/DATA_FORMAT.md': 'session.tar 发布层级、缓存、版本、共享引用、校验和公开/私有边界。',
     'tests/frozen_data.py': '选择仓库内已冻结合成样例并写入临时测试归档；不调用任务生成器。',
@@ -138,7 +144,7 @@ PURPOSES = {
     'docs/BATCH.md': '通用批次配置、新尝试重试/停止及严格配对比较用法。',
     'tests/test_scene_camera.py': '共享相机矩形视野比例与资源关闭回归。',
 }
-SKIP_DIRS = {'.git', '.venv', '.cache', '.pytest_cache', '__pycache__', 'results',
+SKIP_DIRS = {'.git', '.venv', '.cache', '.pytest_cache', '__pycache__', 'results', 'archives',
              'outputs', 'dataset', 'dataset_downloads', 'node_modules', 'build', 'dist'}
 
 
@@ -218,7 +224,8 @@ def render(root=ROOT):
                   '| 文件 | 内容 / 作用 | 主要函数 / 类 |', '|---|---|---|', *rows, '']
     lines += ['## 动态目录与本地文件', '',
               '| 目录 / 文件 | 内容与维护方式 |', '|---|---|',
-              '| `results/<experiment-or-run>/` | 实验配置、来源、状态、序列、Session 原始证据、视频和可重建报告；逐文件定义见 [OUTPUTS.md](OUTPUTS.md)。历史结果保留原格式，实验/整理说明随各自结果归档。 |',
+              '| 仓库外 `archives/`、`work/` | Builder／DataSynth 共享冻结输入与最终结果；两库的工作过程在逐序列归档校验后清理。目录与包内文件见 [ARCHIVE_CONTRACT.md](ARCHIVE_CONTRACT.md)。 |',
+              '| 本地 `results/`（诊断） | 显式保留的运行证据；不提交 GitHub。详情见 [OUTPUTS.md](OUTPUTS.md)。 |',
               '| 外部数据目录（可选本地 `dataset/`、`dataset_downloads/`） | 数据由使用者提供，通过 --dataset/配置指定；不随源码分发或生成。 |',
               '| `.venv/`、`*.egg-info/`、`build/`、`dist/` | 可重建的安装/打包文件。 |',
               '| `__pycache__/`、`.pytest_cache/`、`.cache/`、`*.py[cod]` | 可重建缓存，不属于项目接口。 |',

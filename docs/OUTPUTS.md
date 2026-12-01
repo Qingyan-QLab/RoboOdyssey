@@ -9,8 +9,8 @@
 
 | kind | 来源 | 子目录 |
 |---|---|---|
-| `experiment` | `benchmark experiment --execute` | `sequences/<id>/` 是每条序列的独立运行根目录 |
-| `collection` | `benchmark run --all-sequences`／重复 `--sequence` | 同上，不管理外部模型服务 |
+| `experiment` | `python -m roboodyssey batch <config> --output <新目录> --execute`，或外部 Agent Integrations 实验管理器 | 通用批次使用 `attempts/<job>/<编号>/`；外部管理器按 `runs[].directory` 定位子运行 |
+| `collection` | `python -m roboodyssey run --all-sequences`／重复 `--sequence` | `sequences/<id>/` 是每条序列的独立运行根目录，不管理外部模型服务 |
 | `run` | 单次运行或实验子运行 | `sequences[].sessions_root` 指向各场景的 Session 目录 |
 
 不要通过目录名推断场景或契约，使用 manifest 中的身份与相对路径。

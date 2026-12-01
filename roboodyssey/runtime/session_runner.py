@@ -106,6 +106,7 @@ class SessionRunner:
         video_options: dict | None = None,
         observation_clock: ObservationClock | None = None,
         observation_archive=None,
+        write_reports=True,
     ):
         self.output_root = Path(output_root)
         self.agent = agent
@@ -118,6 +119,7 @@ class SessionRunner:
         self.observations = observation_clock or ObservationClock()
         self.observations.on_event = self._audit_observation
         self.observation_archive = observation_archive
+        self.write_reports = bool(write_reports)
         self._capture_context = None
         self.observations.on_sample = self._capture_observation if observation_archive is not None else None
         from .policy import InProcessPolicyAgent

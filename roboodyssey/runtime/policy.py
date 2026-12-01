@@ -64,7 +64,7 @@ def make_isaac_env_factory(dataset, app, config=None):
 
 
 def run_sequence(sequence, policy, output, *, env_factory, scene=None,
-                 max_steps=2000, capture=True, observation_clock=None):
+                 max_steps=2000, capture=True, observation_clock=None, write_reports=True):
     """Run one whole sequence; write standard benchmark records plus raw frames.
 
     env_factory(scene_id, canonical_state, first_session_id) returns an
@@ -131,7 +131,8 @@ def run_sequence(sequence, policy, output, *, env_factory, scene=None,
             raise
         return env
     runner = SessionRunner(root, agent, max_steps=max_steps, observation_clock=observation_clock,
-                           observation_archive=ObservationArchive(root/'observations') if capture else None)
+                           observation_archive=ObservationArchive(root/'observations') if capture else None,
+                           write_reports=write_reports)
     update_status(root, phase='running', execution='running')
     try:
         scene_id = dataset.manifest['scene_id']

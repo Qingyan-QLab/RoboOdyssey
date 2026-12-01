@@ -1,5 +1,6 @@
 # Simulation data, models, and generated results
 results/
+archives/
 outputs/runtime_repair_validation/
 dataset/
 dataset_downloads/
@@ -32,3 +33,8 @@ dist/
 
 # Desktop metadata
 .DS_Store
+
+# Generated development reports and local work
+/docs/validation/
+/docs/history/
+/work/
