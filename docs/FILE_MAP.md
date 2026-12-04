@@ -3,7 +3,7 @@
 由 `python -m roboodyssey inventory` 生成；`python -m roboodyssey inventory --check` 检查遗漏和过期。
 只维护生成器中的文件用途；目录、链接和主要定义从源码提取。无需同步改写 PROJECT_GUIDE。
 
-本页逐项列出 **160 个源码、配置、文档和测试文件**。
+本页逐项列出 **163 个源码、配置、文档和测试文件**。
 不导入被检查模块，不读取模型、视频或场景资产内容，不启动 Isaac/GPU。
 运行产物/本地文件按末尾目录模板说明，不逐项列出每次实验产生的重复文件。
 
@@ -162,7 +162,10 @@ RoboOdyssey/
 │   ├── bootstrap.sh
 │   ├── check_cpu.py
 │   ├── check_request_evidence.py
-│   └── run_request_diagnostics.py
+│   ├── render_oracle_demo.py
+│   ├── render_sequence_demo.py
+│   ├── run_request_diagnostics.py
+│   └── watch_oracle_recordings.py
 ├── tests/
 │   ├── fixtures/
 │   │   └── contextual.json
@@ -467,7 +470,10 @@ Importing this package or answers does not import restools or Isaac. | — |
 | [bootstrap.sh](../scripts/bootstrap.sh) | 创建/安装最小主机 Python 环境。 | — |
 | [check_cpu.py](../scripts/check_cpu.py) | CPU 回归执行器，禁止导入模型或仿真 SDK。 | — |
 | [check_request_evidence.py](../scripts/check_request_evidence.py) | 真实 Isaac 当前帧可见性取证检查；需要 GPU。 | `main` |
+| [render_oracle_demo.py](../scripts/render_oracle_demo.py) | 使用 DataSynth 执行首个序列并编码真实相机帧。 | `inspection_policy`, `main` |
+| [render_sequence_demo.py](../scripts/render_sequence_demo.py) | 运行指定序列并合并通过任务成功校验的会话录像。 | `main` |
 | [run_request_diagnostics.py](../scripts/run_request_diagnostics.py) | 完整发布序列上的私有失败注入诊断；--prepare-only 仅校验选择，实际执行需要 Isaac。 | `prepare`, `main` |
+| [watch_oracle_recordings.py](../scripts/watch_oracle_recordings.py) | 本地 Oracle 双 GPU 视频录制进度页面。 | `Dashboard` |
 
 ### tests
 
