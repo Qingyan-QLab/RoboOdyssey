@@ -3,24 +3,65 @@ from copy import deepcopy
 import time
 
 
+def _independent_bounds(env):
+    """Separate tracked movable children from their parent asset's geometry."""
+    by_path = {path: oid for oid, path in env._prim_paths.items()}
+    excluded = {}
+    for oid in env._pickable:
+        path = env._prim_paths.get(oid)
+        if not path:
+            continue
+        parent = path.rsplit('/', 1)[0]
+        while parent:
+            if parent in by_path:
+                excluded.setdefault(by_path[parent], set()).add(path)
+            parent = parent.rsplit('/', 1)[0]
+    return excluded
+
+
+def _world_range(bbox, prim, excluded):
+    from pxr import Gf
+
+    path = str(prim.GetPath())
+    if path in excluded:
+        return Gf.Range3d()
+    if not any(child.startswith(path + '/') for child in excluded):
+        return bbox.ComputeWorldBound(prim).ComputeAlignedRange()
+    result = Gf.Range3d()
+    for child in prim.GetChildren():
+        result.UnionWith(_world_range(bbox, child, excluded))
+    return result
+
+
 def runtime_state(env):
     from pxr import Usd, UsdGeom
     bbox=UsdGeom.BBoxCache(Usd.TimeCode.Default(),[UsdGeom.Tokens.default_,UsdGeom.Tokens.render,UsdGeom.Tokens.proxy])
     result=deepcopy(env.runtime_state())
+    excluded = _independent_bounds(env)
     for oid,obj in result['objects'].items():
         prim=env._prim(oid)
-        world=bbox.ComputeWorldBound(prim).ComputeAlignedRange()
-        minimum,maximum=world.GetMin(),world.GetMax()
+        world = _world_range(bbox, prim, excluded.get(oid, ()))
+        pivot = env._get_object_world_position(oid).tolist()
+        # A geometryless grouping prim keeps its authored envelope while
+        # independently tracked children retain their own live bounds.
+        if world.IsEmpty() and oid in excluded:
+            authored = env._initial_state['objects'][oid]['geometry']['world_aabb']
+            minimum, maximum = authored['min'], authored['max']
+        else:
+            minimum, maximum = world.GetMin(), world.GetMax()
         obj['geometry']={'world_aabb':{'min':[float(v) for v in minimum],'max':[float(v) for v in maximum]}}
         obj.pop('pose',None)
         obj['object_id']=oid
         obj['held']=env._held_object==oid
-        obj['interaction_position']=env._get_object_world_position(oid).tolist()
+        obj['interaction_position'] = pivot
         center=[(a+b)/2 for a,b in zip(minimum,maximum)]
         # Membership is based on actual geometry; fixture metadata may straddle
         # a boundary, in which case preserve the scene's authored membership.
         measured=env._room_at(center)
-        if measured is not None:obj['room_id']=measured
+        if measured is None and obj['held']:
+            measured = env._room_at(env.get_agent_pose()['position'])
+        if measured is not None:
+            obj['room_id'] = measured
     result['robot_pose']=env.get_agent_pose()
     result['floor_heights']={r['room_id']:r.get('floor_height',env._floor_height) for r in env._metadata['rooms']}
     return result

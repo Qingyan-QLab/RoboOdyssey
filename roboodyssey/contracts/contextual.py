@@ -30,8 +30,15 @@ def normalize_state(cache, state):
         if 'held' not in obj:
             if 'held_object' not in state: raise RuntimeContractError('authoritative held state missing')
             obj['held'] = state['held_object'] == oid
-        unassigned_fixture = obj.get('room_id') is None and cached['category'] in {'door', 'window'}
-        if type(obj['held']) is not bool or (obj.get('room_id') not in cache['areas'] and not unassigned_fixture):
+        initial = cached.get('initial', {})
+        allows_unassigned_room = (
+            cached['category'] in {'door', 'window'}
+            or ('room_id' in initial and initial['room_id'] is None)
+        )
+        room = obj.get('room_id')
+        if type(obj['held']) is not bool or (
+            room not in cache['areas'] and not (room is None and (allows_unassigned_room or obj['held']))
+        ):
             raise RuntimeContractError('invalid authoritative held/room state: ' + oid)
         if 'held_object' in state and obj['held'] != (state['held_object'] == oid):
             raise RuntimeContractError('authoritative held flag conflicts with held_object')
@@ -40,8 +47,8 @@ def normalize_state(cache, state):
         box = obj['geometry'].get('world_aabb', {})
         if not isinstance(box, dict) or set(box) != {'min', 'max'} or any(not isinstance(box[k], (list,tuple)) or len(box[k]) != 3 or any(type(v) not in (int,float) or not math.isfinite(v) for v in box[k]) for k in box):
             raise RuntimeContractError('invalid authoritative geometry: ' + oid)
-        if any(a >= b for a,b in zip(box['min'],box['max'])):
-            raise RuntimeContractError('empty authoritative geometry')
+        if any(a > b for a,b in zip(box['min'],box['max'])) or sum(a < b for a,b in zip(box['min'],box['max'])) < 2:
+            raise RuntimeContractError('empty authoritative geometry: ' + oid)
     if 'robot_pose' not in state and state.get('agent_pose'):
         state['robot_pose'] = deepcopy(state['agent_pose'])
     if 'held_object' in state and state['held_object'] is not None and state['held_object'] not in state['objects']:

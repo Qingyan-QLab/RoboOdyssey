@@ -173,8 +173,17 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                 env = env_factory(
                     scene_id, deepcopy(canonical_state), session.session_id
                 )
-                context = session.runtime_context if session.runtime_context is not None else load_runtime_context(paths["dataset_root"], paths.get("scene_version_root"))
-            events = RequestEvents(runner, env, output, scene_id, session.session_id)
+                context = (
+                    session.runtime_context
+                    if session.runtime_context is not None
+                    else load_runtime_context(
+                        paths["dataset_root"], paths.get("scene_version_root")
+                    )
+                )
+            events = RequestEvents(
+                runner, env, output, scene_id, session.session_id,
+                sequence_id=sequence_id,
+            )
             if runner.transition_callback:
                 runner.transition_callback()
             events.emit(
@@ -308,9 +317,14 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                     request_count = 0
                     env.set_task(task)
                     poses, actions, observations, answer = ([], [], [], None)
+                    requirements = [goal['inspection_contract'] for goal in gt['goals']
+                                    if goal.get('inspection_contract')]
+                    capture = lambda: capture_observation(env)
+                    if runner.private_policy and requirements:
+                        capture = lambda: env.observe_with_evidence(requirements)
                     runner._begin_observations(
                         task["task_id"],
-                        lambda: capture_observation(env),
+                        capture,
                         lambda obs: public_observation(obs, cache, ledger),
                     )
                     if runner.observation_archive is not None:
@@ -487,6 +501,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                             sample=True,
                             instruction=task["instruction"],
                             step=step,
+                            answer=answer,
                             reset_count=resets,
                             **{k: v for k, v in event.items() if k != "event_id"},
                         )
@@ -580,6 +595,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                     task_id=public["task_id"],
                     instruction=(repair.get("public_task") or public)["instruction"],
                     success=result["success"],
+                    answer=result.get("prediction"),
                     reason_code=result.get("reason_code"),
                     reset_count=resets,
                 )

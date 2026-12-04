@@ -81,6 +81,14 @@ def evaluate_request(truth, state, poses, actions, observations, answer, *, navi
         elif kind=='answer':
             correct=contextual_answer_correct(answer,goal['expected_outcome'])
             evidence.update(success=correct,answer_correct=correct)
+            contract = goal.get('inspection_contract')
+            if contract:
+                evidence['observation_valid'] = any(
+                    item['object_id'] == oid and item.get('current_frame') is True
+                    and item['distance_m'] <= contract['max_distance_m']
+                    and item['visible_pixels'] >= contract['min_visible_pixels']
+                    for item in observations
+                )
         else:raise RuntimeContractError('unknown goal kind')
         evidence['observations']=deepcopy([e for e in observations if e['object_id']==oid])
         evidence['actions']=deepcopy(actions)

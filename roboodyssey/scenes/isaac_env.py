@@ -354,7 +354,7 @@ class IsaacVLNEnv:
                                       Gf.Vec3f(0.15, -0.38, 0.0)])
         arrow.CreateFaceVertexCountsAttr().Set([7])
         arrow.CreateFaceVertexIndicesAttr().Set([0, 1, 2, 3, 4, 5, 6])
-        arrow.CreateDisplayColorAttr().Set([Gf.Vec3f(1.0, 0.75, 0.05)])
+        arrow.CreateDisplayColorAttr().Set([Gf.Vec3f(1.0, 0.02, 0.02)])
         arrow.CreateDoubleSidedAttr().Set(True)
         arrow_scale = max(0.5, min(5.0, vertical_size * 0.035))
         UsdGeom.Xformable(arrow.GetPrim()).AddScaleOp().Set(

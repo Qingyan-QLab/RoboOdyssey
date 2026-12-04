@@ -9,9 +9,10 @@ from ..artifacts.layout import session_file, video_dir
 
 
 class RequestEvents:
-    def __init__(self, runner, env, output, scene_id, session_id):
+    def __init__(self, runner, env, output, scene_id, session_id, *, sequence_id=None):
         self.runner, self.env = runner, env
         self.scene_id, self.session_id = scene_id, session_id
+        self.sequence_id = sequence_id
         self.counter = 0
         self.stream = session_file(output, 'runtime_events.jsonl').open('x', encoding='utf-8')
         self.recorder = None
@@ -25,7 +26,7 @@ class RequestEvents:
     def emit(self, kind, *, sample=False, **values):
         self.counter += 1
         event = {**deepcopy(values), 'event': kind, 'scene_id': self.scene_id,
-                 'session_id': self.session_id, 'event_id': f'{self.session_id}:{self.counter:06d}',
+                 'session_id': self.session_id, 'sequence_id': self.sequence_id, 'event_id': f'{self.session_id}:{self.counter:06d}',
                  'utc': datetime.now(timezone.utc).isoformat(), 'monotonic_ns': time.monotonic_ns()}
         self.stream.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + '\n'); self.stream.flush()
         if self.runner.viewer_sync_callback and sample:

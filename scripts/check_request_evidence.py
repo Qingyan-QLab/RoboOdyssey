@@ -16,9 +16,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     from roboodyssey.scenes.dataset_loader import BenchmarkDataset
     dataset = BenchmarkDataset(args.dataset, sequence_id=args.sequence)
-    from isaacsim import SimulationApp
-    app = SimulationApp({'headless': True, 'active_gpu': args.gpu,
-                         'physics_gpu': args.gpu, 'multi_gpu': False})
+    from roboodyssey.scenes.isaac_backend import IsaacBackend
+    backend = IsaacBackend(viewer=False, gpu=args.gpu)
+    app = backend.app
     env = None
     error = None
     try:
@@ -53,7 +53,7 @@ def main(argv=None):
     finally:
         if env is not None:
             env.close()
-        app.close(exit_code=1 if error else 0)
+        backend.close(1 if error else 0)
     return 1 if error else 0
 
 

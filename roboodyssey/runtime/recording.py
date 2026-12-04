@@ -103,6 +103,9 @@ class SessionRecorder:
         draw = ImageDraw.Draw(canvas)
         title = f"PRIVATE REVIEW | {event['session_id']} | {event.get('task_id') or '-'} | {event['event']}"
         draw.text((20, 14), title, font=self.font, fill='white')
+        scope = ' | '.join(event[key] for key in ('scene_id', 'sequence_id') if event.get(key))
+        if scope:
+            draw.text((1260, 14), scope, font=self.font, fill='white', anchor='rt')
         draw.text((20, 46), f"wall={event['utc']} | event={event['event_id']} | sampled timeline", font=self.small, fill='#a9c8d9')
         panels = [('front', (20, 80, 620, 450)), ('overview', (660, 80, 620, 450))]
         if self.options['layout'] == 'front':
@@ -114,9 +117,16 @@ class SessionRecorder:
             draw.text((x, y), name + (' (no frame yet)' if name not in self.latest else ''), font=self.small, fill='white')
         text = str(event.get('instruction') or event.get('reason_code') or '')
         lines = wrap(draw, text, self.font, 1240)
-        for i, line in enumerate(lines[:14]):
+        answer = event.get("answer")
+        instruction_limit = 10 if answer is not None else 14
+        for i, line in enumerate(lines[:instruction_limit]):
             draw.text((20, 550 + i*25), line, font=self.font, fill='white')
-        if len(lines) > 14:
+        if answer is not None:
+            answer_lines = wrap(draw, f"Answer: {answer}", self.font, 1240)
+            answer_y = 550 + min(len(lines), instruction_limit) * 25 + 10
+            for i, line in enumerate(answer_lines[:3]):
+                draw.text((20, answer_y + i*25), line, font=self.font, fill='#ffd877')
+        if len(lines) > instruction_limit:
             draw.text((20, 908), 'Full instruction in runtime_events.jsonl', font=self.small, fill='#ffd877')
         status = f"success={event.get('success')} | reason={event.get('reason_code') or '-'} | action={event.get('action') or '-'}"
         draw.text((20, 936), status[:145], font=self.small, fill='#ffd877')
@@ -131,7 +141,7 @@ class SessionRecorder:
             self.process.stdin.flush()
         except (BrokenPipeError, OSError) as exc:
             raise RecordingError('CPU video encoder failed; see video_encoder.log') from exc
-        entry = {k: event.get(k) for k in ('event_id', 'event', 'scene_id', 'session_id', 'task_id', 'utc', 'monotonic_ns')}
+        entry = {k: event.get(k) for k in ('event_id', 'event', 'scene_id', 'sequence_id', 'session_id', 'task_id', 'utc', 'monotonic_ns')}
         entry.update(frame_start=first, frame_end_exclusive=self.frames, video_seconds=first/self.options['fps'],
                      new_camera_sample=frames is not None, video_file='review.mp4')
         self.index.write(json.dumps(entry) + '\n'); self.index.flush()

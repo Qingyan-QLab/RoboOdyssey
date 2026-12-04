@@ -47,8 +47,9 @@ def main():
             'sequence':ds.sequence_identity(),'source_session':source_session,'source_task':source_task,
             'complete_sequence':True,'not_model_baseline':True},indent=2)+'\n')
         print('CPU diagnostic selection:',archive);return 0
-    from isaacsim import SimulationApp
-    app=SimulationApp({'headless':False,'active_gpu':args.gpu,'physics_gpu':args.gpu,'multi_gpu':False})
+    from roboodyssey.scenes.isaac_backend import IsaacBackend
+    backend = IsaacBackend(viewer=True, gpu=args.gpu)
+    app = backend.app
     error=None
     try:
         from roboodyssey.scenes.dataset_loader import BenchmarkDataset
@@ -140,7 +141,7 @@ def main():
         traceback.print_exc();error=exc
         (root/'diagnostic_error.json').write_text(json.dumps({'type':type(exc).__name__,'error':str(exc)}))
     finally:
-        app.close(exit_code=1 if error else 0)
+        backend.close(1 if error else 0)
     return 1 if error else 0
 
 

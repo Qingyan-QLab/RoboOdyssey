@@ -5,6 +5,8 @@ from contextlib import suppress
 from copy import deepcopy
 from functools import partial
 from inspect import signature
+import os
+from pathlib import Path
 
 from .dataset_loader import BenchmarkDataset
 from ..viewer.viewport import _bind_viewport_camera, _place_viewport_window, _sync_viewer
@@ -127,7 +129,12 @@ class IsaacBackend:
         self.options = {"headless": not viewer}
         if gpu is not None:
             self.options.update(active_gpu=gpu, physics_gpu=gpu, multi_gpu=False)
-        self.app = SimulationApp(self.options)
+        apps_dir = os.environ.get("EXP_PATH")
+        experience = Path(apps_dir) / "isaacsim.exp.full.kit" if viewer and apps_dir else None
+        if experience is not None and experience.is_file():
+            self.app = SimulationApp(self.options, experience=str(experience))
+        else:
+            self.app = SimulationApp(self.options)
         self.viewer = viewer
         self.overview = {}
         self.overlay = None
