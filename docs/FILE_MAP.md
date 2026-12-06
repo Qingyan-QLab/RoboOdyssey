@@ -3,7 +3,7 @@
 由 `python -m roboodyssey inventory` 生成；`python -m roboodyssey inventory --check` 检查遗漏和过期。
 只维护生成器中的文件用途；目录、链接和主要定义从源码提取。无需同步改写 PROJECT_GUIDE。
 
-本页逐项列出 **163 个源码、配置、文档和测试文件**。
+本页逐项列出 **165 个源码、配置、文档和测试文件**。
 不导入被检查模块，不读取模型、视频或场景资产内容，不启动 Isaac/GPU。
 运行产物/本地文件按末尾目录模板说明，不逐项列出每次实验产生的重复文件。
 
@@ -112,7 +112,8 @@ RoboOdyssey/
 │   │   ├── recording.py
 │   │   ├── request_events.py
 │   │   ├── request_runner.py
-│   │   └── session_runner.py
+│   │   ├── session_runner.py
+│   │   └── wall_clock.py
 │   ├── scenes/
 │   │   ├── robot_assets/
 │   │   │   ├── profiles/
@@ -194,7 +195,8 @@ RoboOdyssey/
 │   ├── test_scene_camera.py
 │   ├── test_scene_sequences.py
 │   ├── test_task_diagnostics.py
-│   └── test_transfer_metrics.py
+│   ├── test_transfer_metrics.py
+│   └── test_wall_clock.py
 ├── .gitattributes
 ├── .gitignore
 ├── 11.23重要框架改进说明.md
@@ -388,6 +390,7 @@ Importing this package or answers does not import restools or Isaac. | — |
 | [request_events.py](../roboodyssey/runtime/request_events.py) | 任务/动作/reset/mutation 事件，GUI 和录像联动。 | `RequestEvents`, `state_changes`, `source_context` |
 | [request_runner.py](../roboodyssey/runtime/request_runner.py) | v5 请求修补、真实状态、名称账本、连续历史和任务执行。 | `append`, `actual_state`, `public_observation`, `resolve_action`, `load_runtime_context`, `apply_boundary`, `run_requests` |
 | [session_runner.py](../roboodyssey/runtime/session_runner.py) | Agent 通信、观测流及完整请求执行入口。 | `SessionRunner` |
+| [wall_clock.py](../roboodyssey/runtime/wall_clock.py) | 任务、Session 和场景的墙钟预算及独立进程监督。 | `WallClock` |
 
 ### roboodyssey/scenes
 
@@ -505,6 +508,7 @@ Importing this package or answers does not import restools or Isaac. | — |
 | [test_scene_sequences.py](../tests/test_scene_sequences.py) | 场景多序列选择、隔离进程及集合汇总回归。 | `ResetAgent`, `SequenceIntegrationTests` |
 | [test_task_diagnostics.py](../tests/test_task_diagnostics.py) | 正式分、目标顺序、导航距离、路径及 reset 诊断回归。 | `pose`, `truth_at`, `action`, `outcome`, `navigation_diagnostics`, `NavigationDiagnosticsTests`, `TaskScoreReportTests` |
 | [test_transfer_metrics.py](../tests/test_transfer_metrics.py) | 搬运连续进展、抓放范围/偏移、错误放置、绕路/reset、参考保存和证据完整性回归。 | `pose`, `object_at`, `fixture`, `change`, `run_cost`, `TransferCostTests` |
+| [test_wall_clock.py](../tests/test_wall_clock.py) | 验证各层墙钟到期能停止阻塞进程，以及正常结束会解除截止时间。 | `WallClockTests` |
 
 ### tests/fixtures
 

@@ -19,9 +19,10 @@ import time
 from ..artifacts.layout import read_json, write_json, sha256_file, safe_id, update_status
 from ..data import load_sequence
 from .sequences import stop_owned
+from ..runtime.wall_clock import DEFAULT_MAX_STEPS, DEFAULT_WALL_CLOCK
 
 OPTIONS = {'max_steps', 'agent_timeout', 'gpu', 'viewer', 'record_video', 'official',
-           'robot', 'robot_assets', 'robot_profile', 'horizontal_fov_degrees'}
+           'robot', 'robot_assets', 'robot_profile', 'horizontal_fov_degrees'} | DEFAULT_WALL_CLOCK.keys()
 BOOL_OPTIONS = {'viewer', 'record_video', 'official'}
 
 
@@ -58,12 +59,13 @@ def build_plan(config, *, base=None):
             raise ValueError(key+' must be boolean')
         if key in {'max_steps', 'gpu'} and (type(value) is not int or value < (0 if key == 'gpu' else 1)):
             raise ValueError('invalid '+key)
-        if key in {'agent_timeout', 'horizontal_fov_degrees'} and (type(value) not in (int, float) or not math.isfinite(value) or value <= 0):
+        if key in ({'agent_timeout', 'horizontal_fov_degrees'} | DEFAULT_WALL_CLOCK.keys()) and (type(value) not in (int, float) or not math.isfinite(value) or value <= 0):
             raise ValueError('invalid '+key)
         if key in {'robot_profile', 'robot_assets'}:
             options[key] = str((base/Path(value)).resolve())
     if options.get('official') and (options.get('viewer') or options.get('record_video') or
-            options.get('max_steps', 2000) != 2000 or options.get('agent_timeout', 120.) != 120. or
+            options.get('max_steps', DEFAULT_MAX_STEPS) != DEFAULT_MAX_STEPS or options.get('agent_timeout', 120.) != 120. or
+            any(options.get(key, default) != default for key, default in DEFAULT_WALL_CLOCK.items()) or
             options.get('horizontal_fov_degrees', 100.) != 100. or options.get('robot_profile') or
             options.get('robot', 'stretch3') != 'stretch3'):
         raise ValueError('official batch options violate the frozen profile')
@@ -188,6 +190,10 @@ def execute(plan, output):
                     stage = 'output_validation'
                     if stopped():
                         attempt.update(state='cancelled', retryable=False)
+                    elif (run/'status.json').is_file() and (
+                            status := read_json(run/'status.json')).get('execution') == 'timed_out':
+                        attempt.update(state='timed_out', reason=status['reason'],
+                                       timeout=status['timeout'], retryable=False)
                     elif (run/'summary.json').is_file():
                         summary = read_json(run/'summary.json')
                         if summary.get('sequence_identity') != job['identity']:
@@ -204,7 +210,7 @@ def execute(plan, output):
                     elif attempt['state'] != 'timed_out':
                         attempt.update(state='failed', reason='process_exit' if attempt['exit_code'] else 'missing_summary')
                     if attempt['state'] == 'timed_out':
-                        attempt['reason'] = 'attempt_timeout'
+                        attempt.setdefault('reason', 'attempt_timeout')
                 except Exception as exc:
                     if process is not None:
                         attempt['exit_code'] = stop_owned(process)
@@ -221,7 +227,8 @@ def execute(plan, output):
                     job['selected_attempt'] = attempt['directory'] if attempt['state'] == 'completed' else None
                     break
                 if not attempt['retryable']:
-                    job.update(state='failed', reason='nonretryable_contract_error')
+                    job.update(state='failed', reason=attempt['reason'] if attempt['state'] == 'timed_out'
+                               else 'nonretryable_contract_error')
                     break
                 if index == plan['max_attempts']:
                     job.update(state='failed', reason='attempts_exhausted')

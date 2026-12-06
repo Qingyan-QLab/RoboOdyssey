@@ -1,4 +1,5 @@
 """Independent Scene and Session inputs for benchmark execution."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Sequence
 
+from ..runtime.wall_clock import DEFAULT_MAX_STEPS
 from ..artifacts.layout import initialize_run, sha256_file
 from ..contracts.navigation_io import read_navigation_npz
 from ..scenes.dataset_loader import SessionRecord, canonical_state_from_metadata
@@ -259,7 +261,7 @@ class BenchmarkSuite:
             self.dataset.sessions(scene_id)
 
     def interact(self, agent: Any, output: str | Path,
-                 environment_factory: Callable[..., Any], *, max_steps: int = 2000) -> Path:
+                 environment_factory: Callable[..., Any], *, max_steps: int = DEFAULT_MAX_STEPS) -> Path:
         """Run through the shared Session runner with an injected environment."""
         from ..runtime.session_runner import SessionRunner
 

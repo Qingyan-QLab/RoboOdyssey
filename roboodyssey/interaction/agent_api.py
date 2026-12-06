@@ -21,16 +21,17 @@ from .protocol import PROTOCOL_VERSION, OBSERVATION_STREAM, OBSERVATION_SEND_TIM
 
 
 class AgentProcess:
-    def __init__(self, command: str, timeout: float = 120.0, stderr_callback=None):
+    def __init__(self, command: str, timeout: float = 120.0, stderr_callback=None, *, own_process_group=True):
         env = os.environ.copy()
         env["PATH"] = ":".join(p for p in env.get("PATH", "").split(":") if "/isaacsim/kit/python" not in p)
         env.pop("PYTHONHOME", None)
         env.pop("PYTHONPATH", None)
+        self.owns_process_group = own_process_group
         self.process = subprocess.Popen(
             shlex.split(command), shell=False, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, bufsize=1,
             cwd=None,
-            env=env,
+            env=env, start_new_session=own_process_group,
         )
         self.timeout = timeout
         # A non-reading agent must not block Isaac indefinitely. Writes are
@@ -142,6 +143,13 @@ class AgentProcess:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=5)
+        if self.owns_process_group:
+            from signal import SIGKILL
+
+            try:
+                os.killpg(self.process.pid, SIGKILL)
+            except ProcessLookupError:
+                pass
         self._stderr_thread.join(timeout=1)
         for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
             if stream is not None:

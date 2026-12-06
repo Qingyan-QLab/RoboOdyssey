@@ -112,8 +112,15 @@ def run_collection(paths, output, argv, *, dry_run=False):
                 record['exit_code'] = process.wait()
             finally:
                 stop_owned(process)
-            if (target/'summary.json').is_file():
+            if target.is_dir():
                 record['result_directory'] = str(target)
+            if (target/'status.json').is_file():
+                status = json.loads((target/'status.json').read_text())
+                if status.get('execution') == 'timed_out':
+                    record['timeout'] = status['timeout']
+                    record['reason'] = status['reason']
+                    continue
+            if (target/'summary.json').is_file():
                 record['summary'] = json.loads((target/'summary.json').read_text())
             # A failed child remains an explicit invalid result; it cannot be
             # omitted from the aggregate or contaminate the next fresh process.

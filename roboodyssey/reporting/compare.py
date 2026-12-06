@@ -57,6 +57,9 @@ def _load(value):
         identity = layout['sequence_identity']
         result['identity'] = deepcopy(identity)
         result['key'] = (identity['scene_id'], identity['sequence_id'], result['replicate'])
+        status_path = root/'status.json'
+        if status_path.is_file() and read_json(status_path).get('execution') == 'timed_out':
+            raise ValueError('evaluation exceeded a wall-clock budget')
         config, summary = read_json(root/'run_config.json'), read_json(root/'summary.json')
         if not isinstance(config, dict) or not isinstance(summary, dict):
             raise ValueError('config and summary must be JSON objects')
@@ -80,6 +83,8 @@ def _load(value):
                       'observation_policy', 'max_steps_per_task', 'agent_timeout_seconds'):
             if field not in config or config[field] != profile[field]:
                 raise ValueError('profile/config mismatch: '+field)
+        if config.get('wall_clock_seconds') != profile.get('wall_clock_seconds'):
+            raise ValueError('profile/config mismatch: wall_clock_seconds')
         context_fields = ('motion', 'camera', 'recording', 'step_delay_seconds', 'official')
         if any(key not in config for key in context_fields):
             raise ValueError('missing action, sensor or diagnostic configuration')

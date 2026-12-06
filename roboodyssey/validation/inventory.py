@@ -65,6 +65,7 @@ PURPOSES = {
     'roboodyssey/reporting/request_audit.py': 'v5 请求、GT、来源失败和视频的修补审计。',
     'roboodyssey/reporting/task_diagnostics_report.py': '逐任务分数/导航/reset 的 HTML、CSV、JSON 和 Markdown 展示；共用评分报告入口。',
     'roboodyssey/runtime/environment.py': '当前请求运行器的环境接口。',
+    'roboodyssey/runtime/wall_clock.py': '任务、Session 和场景的墙钟预算及独立进程监督。',
     'roboodyssey/runtime/session_runner.py': 'Agent 通信、观测流及完整请求执行入口。',
     'roboodyssey/runtime/observations.py': '真实时间 2 FPS 采样时钟与漏采审计；采到的帧立即交给发送方，不缓冲。',
     'roboodyssey/runtime/request_runner.py': 'v5 请求修补、真实状态、名称账本、连续历史和任务执行。',
@@ -144,6 +145,7 @@ PURPOSES = {
     'tests/test_comparison.py': '比较条件拒混、缺失/失败、重复 attempt 与配对汇总回归。',
     'roboodyssey/launch/batch.py': '通用串行实验清单、独立attempt、有限基础设施重试与取消清理。',
     'tests/test_batch.py': '真实CPU子进程故障注入，验证重试保留、失败不筛选、超时和取消终态。',
+    'tests/test_wall_clock.py': '验证各层墙钟到期能停止阻塞进程，以及正常结束会解除截止时间。',
     'docs/BATCH.md': '通用批次配置、新尝试重试/停止及严格配对比较用法。',
     'tests/test_scene_camera.py': '共享相机矩形视野比例与资源关闭回归。',
 }

@@ -3,6 +3,8 @@
 This adapter is opt-in and never used for a public subprocess model. A policy
 is trusted Python code; context is private audit information, not model input.
 """
+from .wall_clock import DEFAULT_MAX_STEPS, DEFAULT_WALL_CLOCK
+
 from copy import deepcopy
 from pathlib import Path
 
@@ -64,7 +66,7 @@ def make_isaac_env_factory(dataset, app, config=None):
 
 
 def run_sequence(sequence, policy, output, *, env_factory, scene=None,
-                 max_steps=2000, capture=True, observation_clock=None, write_reports=True, video_options=None):
+                 max_steps=DEFAULT_MAX_STEPS, capture=True, observation_clock=None, write_reports=True, video_options=None):
     """Run one whole sequence; write standard benchmark records plus raw frames.
 
     env_factory(scene_id, canonical_state, first_session_id) returns an
@@ -85,7 +87,7 @@ def run_sequence(sequence, policy, output, *, env_factory, scene=None,
     from ..evaluation.task_metrics import METRIC_POLICY
     from .observations import OBSERVATION_POLICY
     config = {'schema_version': 1, 'official': False,
-        'execution_profile': agent.permission_profile, 'max_steps': max_steps,
+        'execution_profile': agent.permission_profile, 'max_steps': max_steps, 'wall_clock_seconds': dict(DEFAULT_WALL_CLOCK),
         'capture_original_observations': bool(capture), 'sequence_identity': dataset.sequence_identity(),
         'dataset_manifest_sha256': sha256_file(dataset.root/'dataset_manifest.json'),
         'metric_policy': deepcopy(METRIC_POLICY), 'observation_policy': deepcopy(OBSERVATION_POLICY),

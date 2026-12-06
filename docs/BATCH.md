@@ -11,7 +11,7 @@ CPU 规划不启动模型/Isaac、不探测端口。外部模型服务由调用�
   "jobs": [
     {"id": "sequence_A_seed_1", "dataset": "/data/collection", "sequence_id": "sequence_A"}
   ],
-  "run_options": {"max_steps": 2000, "agent_timeout": 120, "official": true, "gpu": 1},
+  "run_options": {"max_steps": 400, "agent_timeout": 120, "official": true, "gpu": 1},
   "max_attempts": 2,
   "attempt_timeout_seconds": 86400,
   "environment": {}
@@ -23,6 +23,8 @@ python -m roboodyssey batch experiment.json --output plan_review
 python -m roboodyssey batch experiment.json --output new_experiment --execute
 ```
 
+诊断运行可在 `run_options` 中配置 `task_timeout`、`session_overhead`、`scene_overhead`，单位为秒。默认值和计时边界见[评测墙钟](RULES.md#wall-clock)。
+
 两个 output 均须为新目录。规划冻结输入 ID/revision/hash、完整 argv、运行目录、预算与重试策略。
 不含模拟资产的 CPU 合成场景会产生明确失败的预检结果；不能启动假运行。每次真实启动前重新校验全部冻结内容。
 Agent 参数中的数据/配置路径建议使用绝对路径；相对路径基于 experiment.json 所在目录。
@@ -30,7 +32,7 @@ Agent 参数中的数据/配置路径建议使用绝对路径；相对路径基�
 
 执行写入 `plan.json`、`jobs.json`、`manifest.json`、`logs/` 与 `attempts/<job>/<编号>/`。
 每次 attempt 都从规范初态和新模型记忆开始，由公共运行器执行完整 sequence；不能恢复物理中间状态。
-仅进程异常、超时或无效执行证据可触发有限重试；已完成的任务失败、低分和缺失参考不会因重试挑选更好结果。
+进程异常、外层 attempt 超时或无效执行证据可触发有限重试。任务、Session 或场景墙钟到期会终止该 attempt、记录超时层级并继续其他 job。已完成的任务失败、低分和缺失参考不会因重试挑选更好结果。
 数据/身份/格式契约错误不可重试；每次失败都保留，首个执行有效的完成结果被选中。
 即使完成后 SDK 清理导致非零退出，已有完整有效结果也不重跑，清理问题单列；不计算 best-of-retry 分数。
 启动前失败也有独立 attempt_status.json。environment 只用于非敏感配置；凭据从父进程环境继承，避免写入归档的配置文件。

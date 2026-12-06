@@ -148,8 +148,16 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
     sequence_context = {"sequence_id": sequence_id, "run_id": uuid.uuid4().hex}
     if any((s.metadata["sequence_id"] != sequence_id for s in sessions)):
         raise RuntimeContractError("cannot combine Sessions from different sequences")
+    clock = runner.wall_clock
     try:
+        first_session = sessions[0]
+        env = env_factory(scene_id, deepcopy(canonical_state), first_session.session_id)
+        paths = first_session.private_paths
+        context = first_session.runtime_context
+        if context is None:
+            context = load_runtime_context(paths["dataset_root"], paths.get("scene_version_root"))
         for session in sessions:
+            clock.start('session', session.session_id, clock.session_seconds(session))
             output = create_session(runner.output_root, scene_id, session.session_id)
             results, pending, resets = ([], None, 0)
             runner._current_output, runner._current_session_id = (
@@ -169,17 +177,6 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                 session.tasks
             ):
                 raise RuntimeContractError("task/GT/template count mismatch")
-            if env is None:
-                env = env_factory(
-                    scene_id, deepcopy(canonical_state), session.session_id
-                )
-                context = (
-                    session.runtime_context
-                    if session.runtime_context is not None
-                    else load_runtime_context(
-                        paths["dataset_root"], paths.get("scene_version_root")
-                    )
-                )
             events = RequestEvents(
                 runner, env, output, scene_id, session.session_id,
                 sequence_id=sequence_id,
@@ -312,7 +309,9 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                     arrival_route = (OrderedRoute(metric_grid, [g for g in gt['goals']
                                      if g['goal_kind'] in {'visit','establish_place','revisit_place'}])
                                      if isinstance(metric_grid, GridDistance) else None)
-                    task_started = time.monotonic()
+                    task_started = clock.start(
+                        "task", task["task_id"], clock.options["task_timeout"]
+                    )
                     request_seconds = action_seconds = 0.0
                     request_count = 0
                     env.set_task(task)
@@ -335,6 +334,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                         }
                     stop_reason = "step_limit"
                     for step in range(runner.max_steps):
+                        clock.check()
                         if (
                             runner.reset_requested_callback
                             and runner.reset_requested_callback()
@@ -416,6 +416,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                                 else None,
                             }
                         )
+                        clock.check()
                         request_elapsed = time.monotonic() - request_started
                         request_seconds += request_elapsed
                         request_count += 1
@@ -462,6 +463,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                                 "reason": "use_an_introduced_object_name",
                             }
                         else:
+                            clock.check()
                             _, _, terminated, truncated, info = env.step(resolved)
                         action_elapsed = time.monotonic() - action_started
                         action_seconds += action_elapsed
@@ -520,9 +522,10 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                                 else "environment_terminated"
                             )
                             break
-                        if runner.step_delay:
+                        if runner.step_delay and step + 1 < runner.max_steps:
                             runner._pause()
                     runner._end_observations()
+                    task_finished = clock.finish("task")
                     after = actual_state(env, cache)
                     evaluated = evaluate_request(
                         gt, after, poses, actions, observations, answer, navigation=arrival_route
@@ -541,7 +544,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                     }
                     result["task_timing"] = {
                         "started_monotonic_s": task_started,
-                        "finished_monotonic_s": time.monotonic(),
+                        "finished_monotonic_s": task_finished,
                         "request_count": request_count,
                         "agent_wait_seconds": request_seconds,
                         "action_seconds": action_seconds,
@@ -630,6 +633,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
             write(session_file(output, "name_ledger.json"), ledger)
             runner._agent_io.close()
             runner._agent_io = None
+            clock.finish("session")
     except BaseException as exc:
         run_error = exc
         if output:

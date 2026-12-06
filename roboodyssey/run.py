@@ -18,6 +18,7 @@ from .interaction.protocol import PROTOCOL_VERSION
 from .scenes.dataset_loader import BenchmarkDataset
 from .evaluation.report import write_summary
 from .runtime.session_runner import SessionRunner
+from .runtime.wall_clock import DEFAULT_MAX_STEPS, DEFAULT_WALL_CLOCK, WallClock
 from .runtime.observations import OBSERVATION_POLICY
 from .evaluation.task_metrics import METRIC_POLICY
 from importlib import import_module
@@ -113,8 +114,11 @@ def main(argv: list[str] | None = None) -> int:
         help="inspect tasks without starting Isaac Sim",
     )
     parser.add_argument(
-        "--max-steps", type=int, default=2000, help="maximum actions per embodied task"
+        "--max-steps", type=int, default=DEFAULT_MAX_STEPS, help="maximum actions per embodied task"
     )
+    for key, default in DEFAULT_WALL_CLOCK.items():
+        parser.add_argument("--" + key.replace("_", "-"), type=float, default=default,
+                            help=f"wall-clock seconds for {key.replace('_', ' ')} (default: {default:g})")
     parser.add_argument(
         "--agent-timeout",
         type=float,
@@ -186,7 +190,10 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError, TypeError) as exc:
         parser.error(str(exc))
     robot_body = robot_selection.body
-    if args.agent_timeout <= 0:
+    wall_clock_options = {key: getattr(args, key) for key in DEFAULT_WALL_CLOCK}
+    if any(not math.isfinite(value) or value <= 0 for value in wall_clock_options.values()):
+        parser.error("wall-clock settings must be positive finite seconds")
+    if not math.isfinite(args.agent_timeout) or args.agent_timeout <= 0:
         parser.error("--agent-timeout must be positive")
     if args.max_steps < 1:
         parser.error("--max-steps must be positive")
@@ -223,8 +230,9 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.viewer or args.step_delay:
             parser.error("--official runs headless without artificial step delay")
-        if args.max_steps != 2000 or args.agent_timeout != 120.0:
-            parser.error("--official requires --max-steps 2000 and --agent-timeout 120")
+        if (args.max_steps != DEFAULT_MAX_STEPS or args.agent_timeout != 120.0
+                or wall_clock_options != DEFAULT_WALL_CLOCK):
+            parser.error("--official requires --max-steps 400, --agent-timeout 120 and the default wall-clock budgets")
         if args.horizontal_fov_degrees not in (None, 100.0):
             parser.error("--official requires a 100 degree horizontal FOV")
         if args.sensor_plugin:
@@ -294,9 +302,13 @@ def main(argv: list[str] | None = None) -> int:
         capture_provenance(output_root / "provenance.json", dataset_root=dataset.root)
     from .scenes.isaac_backend import IsaacBackend
 
+    wall_clock = WallClock(output_root, **wall_clock_options)
+    wall_clock.__enter__()
+    wall_clock.start_scene(scenes[0], dataset.sessions(scenes[0]))
     try:
         backend = IsaacBackend(viewer=args.viewer, gpu=args.gpu)
     except BaseException as exc:
+        wall_clock.__exit__()
         update_status(
             output_root,
             phase="failed",
@@ -382,6 +394,7 @@ def main(argv: list[str] | None = None) -> int:
             "dataset_tree_sha256": source_digest,
             "scene_ids": scenes,
             "max_steps_per_task": args.max_steps,
+            "wall_clock_seconds": wall_clock_options,
             "agent_timeout_seconds": args.agent_timeout,
             "camera_resolution": list(camera_config.resolution),
             "observation_policy": OBSERVATION_POLICY,
@@ -415,6 +428,7 @@ def main(argv: list[str] | None = None) -> int:
             "agent_command": args.agent_cmd,
             "agent_timeout_seconds": args.agent_timeout,
             "max_steps_per_task": args.max_steps,
+            "wall_clock_seconds": wall_clock_options,
             "step_delay_seconds": args.step_delay,
             "viewer": args.viewer,
             "simulation_options": backend.options,
@@ -475,10 +489,13 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.agent_timeout,
             stderr_callback=lambda line: logger.info("agent %s", line.rstrip()),
         ) as agent:
+            if getattr(agent, "owns_process_group", False):
+                wall_clock.set_agent(agent.process.pid)
             runner = SessionRunner(
                 output_root,
                 agent,
                 max_steps=args.max_steps,
+                wall_clock=wall_clock,
                 step_delay=args.step_delay,
                 log_callback=lambda message: logger.info(message),
                 video_options=video_options,
@@ -491,10 +508,14 @@ def main(argv: list[str] | None = None) -> int:
                 sensor_contract=sensor_contract,
                 video_options=video_options,
             )
-            for scene_id in scenes:
+            for index, scene_id in enumerate(scenes):
                 all_sessions = dataset.sessions(scene_id)
+                if index:
+                    wall_clock.start_scene(scene_id, all_sessions)
                 initial_state = dataset.canonical_state(scene_id)
                 runner.run_scene(scene_id, all_sessions, initial_state, factory)
+                if index < len(scenes) - 1:
+                    wall_clock.finish("scene")
             summary = write_summary(dataset, output_root)
             summary_written = True
             if summary.get("evaluation_valid") is False:
@@ -507,6 +528,7 @@ def main(argv: list[str] | None = None) -> int:
                 execution="completed",
                 summary="completed",
             )
+        wall_clock.set_agent(None)
         logger.info("benchmark_complete output=%s", output_root)
         run_exit_code = 0
     except BaseException as exc:
@@ -530,7 +552,10 @@ def main(argv: list[str] | None = None) -> int:
             cleanup="simulator_close_requested",
             exit_code=run_exit_code,
         )
-        backend.close(run_exit_code)
+        try:
+            backend.close(run_exit_code)
+        finally:
+            wall_clock.__exit__()
     return 0
 
 

@@ -13,6 +13,7 @@ from ..interaction.agent_api import AgentProcess
 from ..interaction.protocol import PROTOCOL_VERSION, OBSERVATION_STREAM
 from ..scenes.dataset_loader import SessionRecord
 from .observations import ObservationClock
+from .wall_clock import DEFAULT_MAX_STEPS, WallClock
 
 
 def _jsonable(value: Any) -> Any:
@@ -95,7 +96,7 @@ class SessionRunner:
         self,
         output_root: str | Path,
         agent: AgentProcess,
-        max_steps: int = 2000,
+        max_steps: int = DEFAULT_MAX_STEPS,
         step_delay: float = 0.0,
         wait_callback=None,
         viewer_callback=None,
@@ -107,9 +108,11 @@ class SessionRunner:
         observation_clock: ObservationClock | None = None,
         observation_archive=None,
         write_reports=True,
+        wall_clock=None,
     ):
         self.output_root = Path(output_root)
         self.agent = agent
+        self.wall_clock = wall_clock
         self.max_steps = int(max_steps)
         if self.max_steps < 1:
             raise ValueError("max_steps must be positive")
@@ -340,4 +343,14 @@ class SessionRunner:
             dataset = BenchmarkDataset(sessions[0].private_paths["dataset_root"],
                                        scene=sessions[0].private_paths.get("scene_version_root"))
             initialize_run(self.output_root, dataset)
-        return run_requests(self, scene_id, sessions, canonical_state, env_factory)
+        if self.wall_clock is not None:
+            return run_requests(self, scene_id, sessions, canonical_state, env_factory)
+        with WallClock(self.output_root) as clock:
+            self.wall_clock = clock
+            clock.start_scene(scene_id, sessions)
+            if isinstance(self.agent, AgentProcess) and self.agent.owns_process_group:
+                clock.set_agent(self.agent.process.pid)
+            try:
+                return self.run_scene(scene_id, sessions, canonical_state, env_factory)
+            finally:
+                self.wall_clock = None
