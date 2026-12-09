@@ -332,7 +332,8 @@ class SessionRunner:
         sessions: list[SessionRecord],
         canonical_state: dict[str, Any],
         env_factory: Callable[[str, dict[str, Any], str], Any],
-    ) -> None:
+        *, continuation=None, keep_environment=False,
+    ):
         from ..artifacts.layout import manifest, initialize_run
         from ..scenes.dataset_loader import BenchmarkDataset
         from .request_runner import run_requests
@@ -344,13 +345,15 @@ class SessionRunner:
                                        scene=sessions[0].private_paths.get("scene_version_root"))
             initialize_run(self.output_root, dataset)
         if self.wall_clock is not None:
-            return run_requests(self, scene_id, sessions, canonical_state, env_factory)
+            return run_requests(self, scene_id, sessions, canonical_state, env_factory,
+                                continuation=continuation, keep_environment=keep_environment)
         with WallClock(self.output_root) as clock:
             self.wall_clock = clock
             clock.start_scene(scene_id, sessions)
             if isinstance(self.agent, AgentProcess) and self.agent.owns_process_group:
                 clock.set_agent(self.agent.process.pid)
             try:
-                return self.run_scene(scene_id, sessions, canonical_state, env_factory)
+                return self.run_scene(scene_id, sessions, canonical_state, env_factory,
+                                      continuation=continuation, keep_environment=keep_environment)
             finally:
                 self.wall_clock = None

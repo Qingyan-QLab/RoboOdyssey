@@ -466,7 +466,27 @@ class IsaacVLNEnv:
             "door_open": sorted(self._door_open),
             "yaw": float(self._yaw),
             "pitch": float(self._pitch),
+            "reset_position": self._safe_position.tolist(),
+            "reset_yaw": float(self._safe_yaw),
+            "reset_pitch": float(self._safe_pitch),
         }
+
+    def restore_navigation_snapshot(self, snapshot: dict[str, Any]) -> None:
+        """Restore a navigation transaction, including doors, occupancy and pose.
+
+        Manipulation checkpoints require physics/joint state and are deliberately
+        unsupported here; the Builder admits only visit and cabinet access tasks.
+        """
+        if snapshot.get('held_object'):
+            raise ValueError('navigation checkpoint cannot contain a held object')
+        self.apply_world_state(snapshot, preserve_runtime=False)
+        self._pitch = float(snapshot['pitch'])
+        self.set_agent_pose(snapshot['agent_pose'], update_reset_pose=False)
+        self._safe_position = self._np.array(snapshot.get('reset_position', self._safe_position), dtype=float)
+        self._safe_yaw = float(snapshot.get('reset_yaw', self._safe_yaw))
+        self._safe_pitch = float(snapshot.get('reset_pitch', self._safe_pitch))
+        self._last_action_feedback = None
+        self._cabinet_slices = None
 
     def apply_world_state(self, state: dict[str, Any], *, preserve_runtime: bool = True) -> None:
         """Apply logical state while preserving continuous runtime details."""
@@ -530,8 +550,8 @@ class IsaacVLNEnv:
                             continue
                         _mark_aabb(dynamic, (low, high), self._origin, self._resolution, 0)
             grid = dict(static_base_occupancy=static, dynamic_occupancy=dynamic,
-                        static_occupancy=_inflate_occupancy(static, math.ceil(
-                            self._archived_collision.radius / self._resolution)))
+                        static_occupancy=_inflate_occupancy(static,
+                            self._archived_collision.radius, self._resolution))
         for key in ('static_occupancy', 'static_base_occupancy', 'dynamic_occupancy'):
             self._navigation[key] = self._np.asarray(grid[key], dtype=self._np.uint8)
         self._static = self._navigation['static_occupancy']

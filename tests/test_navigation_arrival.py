@@ -346,3 +346,23 @@ class HeldGeometrySamplingTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ArchivedNavigationRefreshTests(unittest.TestCase):
+    def test_refresh_uses_metric_radius_and_resolution(self):
+        from types import SimpleNamespace
+        from roboodyssey.scenes.isaac_env import IsaacVLNEnv
+        raw = np.zeros((20, 20), dtype=np.uint8)
+        raw[10, 10] = 1
+        env = IsaacVLNEnv.__new__(IsaacVLNEnv)
+        env._environment_setup = {'verified': True}
+        env._held_object = None
+        env._resolution = .05
+        env._np = np
+        env._navigation = {}
+        env._archived_collision = SimpleNamespace(radius=.29,
+            layers=lambda objects: (raw.tolist(), np.zeros_like(raw).tolist()))
+        env._refresh_vlm_navigation(measured_state={'objects': {}})
+        expected = GridDistance(raw, [0, 0], .05, .29).blocked
+        np.testing.assert_array_equal(env._static, expected)
+        np.testing.assert_array_equal(env._static_base, raw)

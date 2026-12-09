@@ -140,7 +140,8 @@ def apply_boundary(env: RequestEnvironment, context, mutations, cache, history, 
             )
 
 
-def run_requests(runner, scene_id, sessions, canonical_state, env_factory: RequestEnvironmentFactory):
+def run_requests(runner, scene_id, sessions, canonical_state, env_factory: RequestEnvironmentFactory,
+                 *, continuation=None, keep_environment=False):
     env = events = None
     history, ledger, memory = ([], {}, {})
     output, results, pending = (None, [], None)
@@ -150,6 +151,12 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
     sequence_context = {"sequence_id": sequence_id, "run_id": uuid.uuid4().hex}
     if any((s.metadata["sequence_id"] != sequence_id for s in sessions)):
         raise RuntimeContractError("cannot combine Sessions from different sequences")
+    if continuation is not None:
+        if (continuation['sequence_context']['sequence_id'] != sequence_id
+                or continuation['scene_id'] != scene_id):
+            raise RuntimeContractError('continuation belongs to another scene or sequence')
+        history, ledger, memory = (deepcopy(continuation[k]) for k in ('history', 'ledger', 'memory'))
+        sequence_context = deepcopy(continuation['sequence_context'])
     clock = runner.wall_clock
     try:
         first_session = sessions[0]
@@ -202,7 +209,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
             lifecycle = {
                 "sequence_context": {
                     **sequence_context,
-                    "reset_memory": session is sessions[0],
+                    "reset_memory": continuation is None and session is sessions[0],
                 }
             }
             response = runner._request(
@@ -218,7 +225,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                     **lifecycle,
                 }
             )
-            if session is sessions[0] and (
+            if continuation is None and session is sessions[0] and (
                 response.get("sequence_reset_ack") != sequence_context["run_id"]
             ):
                 raise RuntimeContractError(
@@ -733,7 +740,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                 else None
             ),
             lambda: runner._agent_io.close() if runner._agent_io else None,
-            lambda: env.close() if env else None,
+            lambda: env.close() if env and not keep_environment else None,
             lambda: write_request_audit(runner.output_root) if output and runner.write_reports else None,
         ):
             try:
@@ -759,3 +766,6 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                 },
             )
             raise cleanup_errors[0]
+
+    return deepcopy(dict(scene_id=scene_id, sequence_context=sequence_context,
+                         history=history, ledger=ledger, memory=memory))

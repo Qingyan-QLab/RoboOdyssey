@@ -132,3 +132,16 @@ DataSynth 接收该当前格式，使用 `odyssey-synthesize rollout` 执行 Ora
 ## 旧发布包
 
 `BenchmarkSuite.from_published(path, sequence_id=...)`、`load_published_dataset(path, sequence_id=...)` 和 `--dataset path` 继续读取原有 `session.tar`／解包目录。它保留完整发布包的版本、哈希、冻结契约和序列校验；独立 Scene／Session 包是新增入口，不自动把任意资源组合标记为正式发布数据。导出新包的工具见 [DataSynth](https://github.com/Qingyan-QLab/RoboOdyssey-DataSynth)。
+
+## Incremental trusted runtime callers
+
+`SessionRunner.run_scene` accepts optional `continuation` and `keep_environment=True`.
+It returns the sequence runtime context (history, name ledger, memory, sequence/run identity).
+A continuation must belong to the same scene and sequence. Ordinary benchmark callers omit
+these options and retain automatic environment cleanup. Incremental callers own the environment
+lifecycle and decide whether to commit the returned context; the input context is not mutated.
+They must roll back world state as well as discard failed candidate context before trying another.
+
+`IsaacVLNEnv.restore_navigation_snapshot` restores a navigation-only runtime snapshot, including
+cabinet/door geometry, occupancy, camera/robot pose and reset pose. Held objects are rejected.
+This is not a general physics checkpoint for arbitrary joint dynamics or manipulation.

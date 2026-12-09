@@ -504,7 +504,7 @@ Importing this package or answers does not import restools or Isaac. | — |
 | [test_dynamic_navigation.py](../tests/test_dynamic_navigation.py) | 柜门动作分阶段导航证据、顺序目标与快照校验回归。 | `DynamicNavigationTests`, `CabinetSliceCacheTests`, `CabinetRollbackTests`, `CabinetRelationTests`, `NativeNavigationTests` |
 | [test_evaluation_metrics.py](../tests/test_evaluation_metrics.py) | 部分得分、绕路/墙体/目标顺序、reset 计费、参考哈希及新旧评分回归。 | `pose`, `truth`, `trajectory`, `nav_score`, `PathMetricTests`, `SemanticMetricTests`, `ReproducibilityTests` |
 | [test_external_sources.py](../tests/test_external_sources.py) | 目录/tar 加载、恶意归档拒绝及核心交互评分回归。 | `ExternalSourceTests` |
-| [test_navigation_arrival.py](../tests/test_navigation_arrival.py) | 隔墙、门洞、窄缝、物体接近与地点路径距离的统一到达区域回归。 | `goal`, `wall_grid`, `ObstacleAwareArrivalTests`, `PhysxReferenceTests`, `HeldGeometrySamplingTests` |
+| [test_navigation_arrival.py](../tests/test_navigation_arrival.py) | 隔墙、门洞、窄缝、物体接近与地点路径距离的统一到达区域回归。 | `goal`, `wall_grid`, `ObstacleAwareArrivalTests`, `PhysxReferenceTests`, `HeldGeometrySamplingTests`, `ArchivedNavigationRefreshTests` |
 | [test_navigation_evidence.py](../tests/test_navigation_evidence.py) | 导航证据跨版本保存与场景、本体身份校验回归。 | `NavigationEvidenceTests` |
 | [test_observations.py](../tests/test_observations.py) | 固定时钟、慢 Agent 持续收帧、阻塞接收/渲染失败和 JSONL 通信 CPU 回归。 | `ManualTime`, `ObservationTests` |
 | [test_planned_projection.py](../tests/test_planned_projection.py) | 预计语义修补、历史边界、来源拒混与失败原子性回归。 | `PlannedProjectionTests` |

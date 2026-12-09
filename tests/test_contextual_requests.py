@@ -48,6 +48,34 @@ class Agent:
 
 
 class RequestRunnerTests(unittest.TestCase):
+    def test_incremental_sessions_keep_environment_and_context(self):
+        c, i, p = fixture_v3(second=[task('ask', goal('book_red', 'answer', query='current_room', history=SOURCE))])
+        compiled = select_scenario(c, p)
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp)/'archive'
+            write_dataset(archive, compiled, c, i)
+            ds = BenchmarkDataset(archive)
+            state = ds.canonical_state('synthetic_demo')
+            env, agent = Env(state), Agent()
+            sessions = ds.sessions('synthetic_demo')
+            first = SessionRunner(Path(tmp)/'first', agent, max_steps=1, write_reports=False)
+            context = first.run_scene('synthetic_demo', sessions[:1], state, lambda *a: env,
+                                      keep_environment=True)
+            self.assertFalse(env.closed)
+            self.assertTrue(context['history'])
+            before = deepcopy(context)
+            second = SessionRunner(Path(tmp)/'second', agent, max_steps=1, write_reports=False)
+            after = second.run_scene('synthetic_demo', sessions[1:], state, lambda *a: env,
+                                     continuation=context, keep_environment=True)
+            self.assertFalse(env.closed)
+            self.assertEqual(context, before)
+            self.assertGreater(len(after['history']), len(context['history']))
+            starts = [r for r in agent.requests if r['type']=='session_start']
+            self.assertTrue(starts[0]['sequence_context']['reset_memory'])
+            self.assertFalse(starts[1]['sequence_context']['reset_memory'])
+            self.assertEqual(starts[0]['sequence_context']['run_id'], starts[1]['sequence_context']['run_id'])
+            env.close()
+
     def test_navigation_partial_metric_is_saved_and_recomputed_from_actual_runtime_gt(self):
         import numpy as np
         from roboodyssey.evaluation.task_diagnostics import analyze_run
