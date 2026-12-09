@@ -143,7 +143,7 @@ def derive_navigation(rooms: list[dict], objects: list[dict], *, resolution: flo
 
 
 def derive_arrival_navigation(rooms, objects, target_object_ids, *, resolution=.05,
-                              robot_radius=.29, environment_setup=None):
+                              robot_radius=.29, environment_setup=None, cabinet_slices=None):
     """Build standing occupancy and target-height approach evidence.
 
     Exclusions remove object contributions before rasterization; they never
@@ -178,7 +178,66 @@ def derive_arrival_navigation(rooms, objects, target_object_ids, *, resolution=.
             bounds = _aabb(obj)
             if bounds and not bounds[0][2] <= height <= bounds[1][2]:
                 excluded.add(other_id)
-        targets[oid] = blocked(raster(excluded))
+        slices = cabinet_slices(height) if cabinet_slices is not None else {}
+        slices = {key: cells for key, cells in slices.items() if key in entities and key not in excluded}
+        layer = blocked(raster(excluded | slices.keys()))
+        for cells in slices.values():
+            layer.flat[cells] = True
+        targets[oid] = layer
     return {'blocked': blocked(full), 'origin': full['origin_xy'],
             'resolution': float(resolution), 'radius': float(robot_radius),
             'target_blocked': targets}
+
+
+class ArchivedCollision:
+    """Rebuild a verified PhysX raster using independent object contributions."""
+
+    def __init__(self, navigation, metadata, evidence):
+        import numpy as np
+
+        self.origin = list(navigation['origin_xy'])
+        self.resolution = float(navigation['resolution'])
+        self.radius = float(navigation['robot_radius'])
+        from json import loads
+        setup = loads(str(navigation['environment_setup_json']))
+        self.open_doors = {door['object_id'] for door in setup['doors']}
+        self.bounds = {o['object_id']: _aabb(o) for o in metadata['objects']}
+        self.objects = evidence['object_cells']
+        self.base = [np.array(navigation[k], dtype=bool, copy=True)
+                     for k in ('static_base_occupancy', 'dynamic_occupancy')]
+        known = [np.zeros_like(layer) for layer in self.base]
+        for contribution in self.objects.values():
+            for layer, key in zip(known, ('static', 'dynamic')):
+                self._mark(layer, contribution[key])
+        for layer, marked in zip(self.base, known):
+            if np.any(marked & ~layer):
+                raise ValueError('PhysX object cells disagree with archived occupancy')
+            layer &= ~marked
+        self._mark(self.base[0], evidence['static_cells'])
+
+    @staticmethod
+    def _mark(layer, cells):
+        import numpy as np
+        if cells:
+            x, y = np.asarray(cells, dtype=int).T
+            if np.any((x < 0) | (x >= layer.shape[1]) | (y < 0) | (y >= layer.shape[0])):
+                raise ValueError('PhysX occupancy cells outside the navigation grid')
+            layer[y, x] = True
+
+    def layers(self, objects):
+        import numpy as np
+
+        static, dynamic = (layer.copy() for layer in self.base)
+        for obj in objects:
+            oid = obj['object_id']
+            bounds = _aabb(obj)
+            original = self.bounds.get(oid)
+            contribution = self.objects.get(oid)
+            if oid in self.open_doors or (original is not None and bounds is not None
+                    and np.allclose(original, bounds, atol=1e-5, rtol=0)):
+                if contribution is not None:
+                    self._mark(static, contribution['static'])
+                    self._mark(dynamic, contribution['dynamic'])
+            elif bounds is not None:
+                _mark_aabb(dynamic, bounds, self.origin, self.resolution, 0)
+        return static, dynamic

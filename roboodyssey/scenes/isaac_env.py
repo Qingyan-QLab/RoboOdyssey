@@ -41,10 +41,13 @@ class EnvConfig:
     collision_backoff: float = 0.1
     collision_sample_step: float = 0.05
     door_open_angle_degrees: float = 90.0
+    cabinet_interaction_distance_m: float = .8
     robot_body: RobotBodyConfig | None = field(default_factory=default_robot_body)
     lighting: LightingConfig = field(default_factory=LightingConfig)
 
     def __post_init__(self) -> None:
+        if not math.isfinite(self.cabinet_interaction_distance_m) or self.cabinet_interaction_distance_m <= 0:
+            raise ValueError("cabinet_interaction_distance_m must be finite and positive")
         if not isinstance(self.lighting, LightingConfig):
             raise TypeError('lighting must be a LightingConfig')
         if self.robot_body is not None:
@@ -243,12 +246,18 @@ class IsaacVLNEnv:
             if not math.isclose(float(navigation["robot_radius"]), declared_profile["robot_radius_m"],
                                 rel_tol=0, abs_tol=1e-9):
                 raise ValueError("navigation robot_radius differs from declared robot_profile")
+        self._cabinet_slices = None
         self._metadata = metadata
         self._objects = {str(key): dict(value) for key, value in state.get("objects", {}).items()}
         self._prim_paths = {str(raw["object_id"]): str(raw["prim_path"])
                             for raw in metadata.get("objects", []) if raw.get("object_id") and raw.get("prim_path")}
         self._pickable = {str(item["object_id"]) for item in manipulation.get("pick_place_candidates", [])}
         self._navigation = navigation
+        evidence = navigation.get('verified_physx_occupancy')
+        self._archived_collision = None
+        if evidence is not None:
+            from ..contracts.raster import ArchivedCollision
+            self._archived_collision = ArchivedCollision(navigation, metadata, evidence)
         setup = navigation.get('environment_setup_json')
         self._environment_setup = json.loads(str(setup)) if setup is not None else None
         self._room_ids = [str(value) for value in navigation["room_ids"].tolist()]
@@ -286,6 +295,7 @@ class IsaacVLNEnv:
             ], dtype=float)
             self._agent_position = self._safe_position.copy()
         self._set_all_object_positions()
+        self._restore_cabinet_state()
         if self._environment_setup:
             self._restore_door_state()
             self._refresh_vlm_navigation()
@@ -444,6 +454,7 @@ class IsaacVLNEnv:
         self._objects = deepcopy(state.get("objects", {}))
         self._initial_state = deepcopy(state)
         self._set_all_object_positions()
+        self._restore_cabinet_state()
         self._restore_door_state()
 
     def runtime_snapshot(self) -> dict[str, Any]:
@@ -462,11 +473,15 @@ class IsaacVLNEnv:
         snapshot = self.runtime_snapshot() if preserve_runtime else {}
         self._objects = deepcopy(state.get("objects", {}))
         if preserve_runtime:
+            for object_id, previous in snapshot.get('objects', {}).items():
+                if object_id in self._objects and 'cabinet_open' in previous:
+                    self._objects[object_id]['cabinet_open'] = previous['cabinet_open']
             for object_id in snapshot.get("door_open", []):
                 if object_id in self._objects:
                     self._objects[object_id]["door_open"] = True
         self._initial_state = deepcopy(state)
         self._set_all_object_positions()
+        self._restore_cabinet_state()
         self._restore_door_state()
         held = snapshot.get("held_object") if preserve_runtime else None
         if held in self._objects and self._objects[held].get('held', True):
@@ -491,9 +506,32 @@ class IsaacVLNEnv:
         self._collision_geometry = {oid: obj['geometry'] for oid, obj in measured.items()}
         objects = [obj for obj in measured.values()
                    if not obj.get('held') and obj['object_id'] != self._held_object]
-        grid = derive_navigation(self._metadata['rooms'], objects, resolution=self._resolution,
-                                 robot_radius=float(self._navigation['robot_radius']),
-                                 environment_setup=self._environment_setup)
+        if getattr(self, '_archived_collision', None) is None:
+            grid = derive_navigation(self._metadata['rooms'], objects, resolution=self._resolution,
+                                     robot_radius=float(self._navigation['robot_radius']),
+                                     environment_setup=self._environment_setup)
+        else:
+            from ..contracts.raster import _inflate_occupancy
+            articulated = {obj['object_id'] for obj in objects if obj.get('cabinet_open')}
+            static, dynamic = self._archived_collision.layers(
+                [obj for obj in objects if obj['object_id'] not in articulated])
+            if articulated:
+                from pxr import Usd, UsdGeom, UsdPhysics
+                from ..contracts.raster import _mark_aabb
+                boxes = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ['default', 'render'])
+                for oid in articulated:
+                    for prim in Usd.PrimRange(self._prim(oid)):
+                        if (not prim.HasAPI(UsdPhysics.CollisionAPI)
+                                or UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get() is False):
+                            continue
+                        bounds = boxes.ComputeWorldBound(prim).ComputeAlignedRange()
+                        low, high = list(bounds.GetMin()), list(bounds.GetMax())
+                        if high[2] <= self._floor_height + .05 or low[2] >= self._floor_height + self.config.camera_height:
+                            continue
+                        _mark_aabb(dynamic, (low, high), self._origin, self._resolution, 0)
+            grid = dict(static_base_occupancy=static, dynamic_occupancy=dynamic,
+                        static_occupancy=_inflate_occupancy(static, math.ceil(
+                            self._archived_collision.radius / self._resolution)))
         for key in ('static_occupancy', 'static_base_occupancy', 'dynamic_occupancy'):
             self._navigation[key] = self._np.asarray(grid[key], dtype=self._np.uint8)
         self._static = self._navigation['static_occupancy']
@@ -655,13 +693,24 @@ class IsaacVLNEnv:
                    if not obj.get('held') and obj['object_id'] != self._held_object]
         targets = [g['target']['object_ids'][0] for g in goals
                    if g['goal_kind'] in {'visit', 'establish_place'}]
+        from .arrival_slices import CabinetSlices
+        slices = getattr(self, '_cabinet_slices', None)
+        if slices is None and getattr(self, 'stage', None) is not None:
+            slices = self._cabinet_slices = CabinetSlices(self.stage, self._prim_paths, state['objects'], snapshot)
         arrival = derive_arrival_navigation(
             self._metadata['rooms'], objects, targets, resolution=self._resolution,
             robot_radius=float(self.config.robot_radius),
-            environment_setup=self._environment_setup)
-        if (not self._np.array_equal(arrival['blocked'], snapshot['blocked'])
-                or not self._np.allclose(arrival['origin'], snapshot['origin'])):
+            environment_setup=self._environment_setup, cabinet_slices=slices.at if slices is not None else None)
+        if (not self._np.allclose(arrival['origin'], snapshot['origin'])
+                or (getattr(self, '_archived_collision', None) is None
+                    and not self._np.array_equal(arrival['blocked'], snapshot['blocked']))):
             raise ValueError('arrival geometry differs from actual collision occupancy')
+        for goal in goals:
+            if goal['success_criteria'].get('cabinet_action'):
+                oid = goal['target']['object_ids'][0]
+                if getattr(self, '_archived_collision', None) is not None:
+                    layers = self._archived_collision.layers([obj for obj in objects if obj['object_id'] != oid])
+                    arrival['target_blocked'][oid] = self._np.logical_or(*layers)
         snapshot['target_blocked'] = arrival['target_blocked']
         return snapshot
 
@@ -683,9 +732,11 @@ class IsaacVLNEnv:
         if (not self._np.array_equal(base['room_labels'], self._room_labels)
                 or base['room_ids'] != self._room_ids or not self._np.allclose(base['origin_xy'], self._origin)):
             raise ValueError('transfer room raster does not match the actual environment')
+        layers = (self._archived_collision.layers(objects)
+                  if getattr(self, '_archived_collision', None) is not None
+                  else (base['static_base_occupancy'], base['dynamic_occupancy']))
         return {'navigation': self.evaluation_navigation(),
-            'base_blocked': self._np.asarray(base['static_base_occupancy'], dtype=bool)
-                            | self._np.asarray(base['dynamic_occupancy'], dtype=bool),
+            'base_blocked': self._np.logical_or(*layers),
             'room_labels': self._room_labels.copy(),
             'metadata': {'reference_version': TRANSFER_POLICY['reference_version'],
                 **deepcopy(AVATAR_INTERACTION), 'move_step_m': float(self.config.move_step),
@@ -862,6 +913,100 @@ class IsaacVLNEnv:
                     visited.add(neighbour)
                     frontier.append(neighbour)
         return False
+
+    def _author_cabinet_state(self, object_id, opened):
+        """Restore door transforms without performing an agent interaction."""
+        from pxr import Usd, UsdGeom, UsdPhysics
+        from ..contracts.doors import cabinet_open_transforms
+        entity = self._objects[object_id]
+        records = entity.get('physics', {}).get('joints', [])
+        root = str(self._prim(object_id).GetPath())
+        rest = getattr(self, '_cabinet_rest', {})
+        if object_id not in rest:
+            poses = cabinet_open_transforms(self.stage, root, records)
+            if not poses:
+                return False
+            cache = UsdGeom.XformCache()
+            rest[object_id] = {
+                path: (cache.GetLocalToWorldTransform(self.stage.GetPrimAtPath(path)), matrix)
+                for path, matrix in poses.items()
+            }
+            self._cabinet_rest = rest
+        with Usd.EditContext(self.stage, self.stage.GetSessionLayer()):
+            for record in records:
+                if record['prim_path'].startswith(root + '/doors/'):
+                    joint = UsdPhysics.Joint(self.stage.GetPrimAtPath(record['prim_path']))
+                    if joint:
+                        joint.CreateJointEnabledAttr(False)
+            for path, matrices in rest[object_id].items():
+                prim = self.stage.GetPrimAtPath(path)
+                body = UsdPhysics.RigidBodyAPI(prim)
+                if body:
+                    body.CreateKinematicEnabledAttr(True)
+                xform = UsdGeom.Xformable(prim)
+                xform.MakeMatrixXform().Set(matrices[int(opened)])
+                xform.SetResetXformStack(True)
+        self._cabinet_slices = None
+        return True
+
+    def _restore_cabinet_state(self):
+        for oid, entity in self._objects.items():
+            if entity.get('cabinet_open') or oid in getattr(self, '_cabinet_rest', {}):
+                if not self._author_cabinet_state(oid, bool(entity.get('cabinet_open'))):
+                    raise ValueError('cannot restore cabinet door geometry: ' + oid)
+
+    def _cabinet_interaction_reachable(self, object_id, goal):
+        from ..evaluation.navigation import GoalRegion, GridDistance
+        grid = GridDistance(**self.evaluation_arrival([goal]))
+        return GoalRegion(grid, goal).reached(self._agent_position)
+
+    def _set_cabinet_open(self, object_id, opened):
+        entity = self._objects[object_id]
+        action = 'open' if opened else 'close'
+        bounds = entity['geometry']['world_aabb']
+        point = self._agent_position[:2]
+        nearest = self._np.clip(point, bounds['min'][:2], bounds['max'][:2])
+        if self._np.linalg.norm(point-nearest) > self.config.cabinet_interaction_distance_m:
+            return dict(success=False, action=action, reason='cabinet_out_of_reach')
+        # Distance alone would allow interacting through an adjacent wall.
+        interaction_goal = {
+            'goal_kind': 'visit', 'target': {'object_ids': [object_id]},
+            'success_criteria': {'cabinet_action': action,
+                                 'position_tolerance_m': self.config.cabinet_interaction_distance_m},
+            'expected_outcome': {'target_geometry': {'world_aabb_xy': bounds}},
+        }
+        if not self._cabinet_interaction_reachable(object_id, interaction_goal):
+            return dict(success=False, action=action, reason='cabinet_approach_blocked',
+                        object_id=object_id)
+        if bool(entity.get('cabinet_open', False)) == opened:
+            return dict(success=True, action=action, reason='already_open' if opened else 'already_closed',
+                        object_id=object_id, cabinet_open=opened, interaction_reachable=True)
+        saved_layer = self.stage.GetSessionLayer().ExportToString()
+        old_state = entity.get('cabinet_open', False)
+        had_state = 'cabinet_open' in entity
+        if not self._author_cabinet_state(object_id, opened):
+            return dict(success=False, action=action, reason='cabinet_has_no_supported_doors')
+        entity['cabinet_open'] = opened
+        self._cabinet_slices = None
+        try:
+            self._refresh_vlm_navigation()
+            if not self._walkable(self._agent_position):
+                raise ValueError('cabinet_motion_blocks_robot')
+            from ..evaluation.navigation import GridDistance
+            if not getattr(self, 'native_navigation_enabled', False) and not GridDistance(**self.evaluation_navigation()).walkable(self._agent_position):
+                raise ValueError('cabinet_motion_blocks_scoring_pose')
+        except Exception as error:
+            self.stage.GetSessionLayer().ImportFromString(saved_layer)
+            if had_state:
+                entity['cabinet_open'] = old_state
+            else:
+                entity.pop('cabinet_open', None)
+            self._cabinet_slices = None
+            self._refresh_vlm_navigation()
+            return dict(success=False, action=action, reason='cabinet_motion_or_map_update_failed',
+                        object_id=object_id, cabinet_open=old_state, detail=str(error))
+        return dict(success=True, action=action, reason='opened' if opened else 'closed',
+                    object_id=object_id, cabinet_open=opened, interaction_reachable=True)
 
     def _set_door_open(self, object_id: str, opened: bool) -> dict[str, Any]:
         if object_id not in self._door_cells:
@@ -1186,13 +1331,10 @@ class IsaacVLNEnv:
             info = self._place(action)
         elif name in {"open", "close"}:
             requested = str(action.get("object_id") or action.get("target") or "")
-            if requested not in self._door_cells and requested:
-                requested = self._resolve_nearby_object(
-                    requested, set(self._door_cells), max_distance=3.0) or requested
-            if not requested:
-                nearest = self._nearest_door()
-                requested = nearest[0] if nearest else ""
-            info = self._set_door_open(requested, name == "open")
+            if self._objects.get(requested, {}).get('category', '').casefold() == 'cabinet':
+                info = self._set_cabinet_open(requested, name == "open")
+            else:
+                info = self._step_room_door(requested, name)
         elif name == "reset":
             self.reset()
             info.update(reason="reset", reset_applied=True, reset_pose=self.get_agent_pose())
@@ -1209,6 +1351,15 @@ class IsaacVLNEnv:
         import omni.kit.app
         omni.kit.app.get_app().update()
         return self.observe(), 0.0, False, False, info
+
+    def _step_room_door(self, requested, name):
+        if requested not in self._door_cells and requested:
+            requested = self._resolve_nearby_object(
+                requested, set(self._door_cells), max_distance=3.0) or requested
+        if not requested:
+            nearest = self._nearest_door()
+            requested = nearest[0] if nearest else ""
+        return self._set_door_open(requested, name == "open")
 
     def _set_kinematic(self, object_id: str, enabled: bool) -> None:
         from pxr import UsdPhysics

@@ -4,6 +4,7 @@ from copy import deepcopy
 from .metrics.qa import contextual_answer_correct
 from .task_metrics import metric_totals, navigation_reference_changed
 from .navigation import OrderedRoute
+from .dynamic_navigation import DynamicNavigation
 
 from roboodyssey.contracts.contextual import RuntimeContractError
 from roboodyssey.contracts.state import geometry
@@ -19,7 +20,12 @@ def evaluate_request(truth, state, poses, actions, observations, answer, *, navi
     nav_goals = [g for g in truth['goals'] if g['goal_kind'] in {'visit','establish_place','revisit_place'}]
     route = navigation if isinstance(navigation, OrderedRoute) else None
     reason = None
-    if nav_goals:
+    dynamic_hits = None
+    if isinstance(navigation, DynamicNavigation):
+        if navigation.goals != truth['goals']:
+            raise ValueError('dynamic navigation goals differ from runtime request')
+        dynamic_hits = navigation.hits(poses, actions)
+    if nav_goals and dynamic_hits is None:
         if navigation is None:
             reason = 'navigation_obstacle_evidence_missing'
         elif navigation_reference_changed(route.grid if route is not None else navigation, actions):
@@ -55,7 +61,9 @@ def evaluate_request(truth, state, poses, actions, observations, answer, *, navi
         if kind in {'visit','establish_place','revisit_place'}:
             reached = (next((i for i,p in enumerate(poses)
                             if i>previous_visit and route.reached(p['position'], nav_index)), None)
-                       if reason is None else None)
+                       if reason is None and dynamic_hits is None else None)
+            if dynamic_hits is not None:
+                reached = dynamic_hits[nav_index] if nav_index < len(dynamic_hits) else None
             nav_index += 1
             evidence['navigation_evidence_status'] = reason or 'ready'
             evidence['success']=reached is not None

@@ -3,7 +3,7 @@
 由 `python -m roboodyssey inventory` 生成；`python -m roboodyssey inventory --check` 检查遗漏和过期。
 只维护生成器中的文件用途；目录、链接和主要定义从源码提取。无需同步改写 PROJECT_GUIDE。
 
-本页逐项列出 **165 个源码、配置、文档和测试文件**。
+本页逐项列出 **171 个源码、配置、文档和测试文件**。
 不导入被检查模块，不读取模型、视频或场景资产内容，不启动 Isaac/GPU。
 运行产物/本地文件按末尾目录模板说明，不逐项列出每次实验产生的重复文件。
 
@@ -70,6 +70,8 @@ RoboOdyssey/
 │   │   │   ├── __init__.py
 │   │   │   └── qa.py
 │   │   ├── __init__.py
+│   │   ├── dynamic_navigation.py
+│   │   ├── native_navigation.py
 │   │   ├── navigation.py
 │   │   ├── reference.py
 │   │   ├── report.py
@@ -138,11 +140,13 @@ RoboOdyssey/
 │   │   │   ├── README.md
 │   │   │   └── sources.lock.json
 │   │   ├── __init__.py
+│   │   ├── arrival_slices.py
 │   │   ├── camera.py
 │   │   ├── dataset_loader.py
 │   │   ├── isaac_backend.py
 │   │   ├── isaac_env.py
 │   │   ├── lighting.py
+│   │   ├── navigation_evidence.py
 │   │   ├── request_evidence.py
 │   │   └── robot_body.py
 │   ├── validation/
@@ -179,9 +183,11 @@ RoboOdyssey/
 │   ├── test_comparison.py
 │   ├── test_contextual_requests.py
 │   ├── test_data_api_compatibility.py
+│   ├── test_dynamic_navigation.py
 │   ├── test_evaluation_metrics.py
 │   ├── test_external_sources.py
 │   ├── test_navigation_arrival.py
+│   ├── test_navigation_evidence.py
 │   ├── test_observations.py
 │   ├── test_planned_projection.py
 │   ├── test_policy_runtime.py
@@ -288,14 +294,14 @@ RoboOdyssey/
 | [LICENSE](../roboodyssey/contracts/LICENSE) | 迁入运行契约与合成测试样例代码的原 MIT 版权和许可。 | — |
 | [__init__.py](../roboodyssey/contracts/__init__.py) | Python 包入口。 Benchmark-owned frozen-data runtime contracts; see LICENSE. | — |
 | [contextual.py](../roboodyssey/contracts/contextual.py) | v3 实际状态归一化、名称/历史/GT 修补、失败因果和 mutation 决策。 | `RuntimeContractError`, `normalize_state`, `distance_to_box`, `completed`, `bound_record`, `snapshot_room`, `introduction_reference`, `failed_causes` 等 11 个定义 |
-| [doors.py](../roboodyssey/contracts/doors.py) | 冻结开门策略、USD 门几何应用与回读验证。 | `profile_digest`, `door_records`, `collision_bounds`, `apply_open_doors`, `verify_open_doors` |
+| [doors.py](../roboodyssey/contracts/doors.py) | 冻结开门策略、USD 门几何应用与回读验证。 | `profile_digest`, `door_records`, `collision_bounds`, `apply_open_doors`, `verify_open_doors`, `cabinet_open_transforms`, `cabinet_relation` |
 | [language.py](../roboodyssey/contracts/language.py) | 情境日历、历史时间、公开语言、名称和冻结语言目录的统一校验/渲染。 | `HistoryError`, `parse_time`, `relative_time`, `historical_reference`, `validate_public_wording`, `room_name`, `clauses_for`, `clause_options` 等 13 个定义 |
 | [navigation.py](../roboodyssey/contracts/navigation.py) | 地面网格、对象标签、接近位置、路径和 mutation 连通性校验。 | `entity_label`, `cell_world`, `nearest_free`, `navigation_task`, `navigation_components`, `validate_connectivity` |
-| [navigation_io.py](../roboodyssey/contracts/navigation_io.py) | 无 pickle 的导航 NPZ 读取与确定性测试数据写入。 | `write_navigation_npz`, `read_navigation_npz` |
+| [navigation_io.py](../roboodyssey/contracts/navigation_io.py) | 无 pickle 的导航 NPZ 读取与确定性测试数据写入。 | `write_navigation_npz`, `read_navigation_npz`, `reprofile_cell_navigation` |
 | [placement.py](../roboodyssey/contracts/placement.py) | 实际状态下地面放置、碰撞和可接近性几何计算。 | `PlacementError`, `translated_entity`, `floor_placement` |
 | [planned_history.py](../roboodyssey/contracts/planned_history.py) | 预计事件与位置账本；明确不代表执行观察。 | `HistoryError`, `PlannedHistory` |
 | [planning.py](../roboodyssey/contracts/planning.py) | 复用请求修补与几何的 CPU 预计序列推演；不可冒充正式参考。 | `PlannedProjection`, `project_sequence` |
-| [raster.py](../roboodyssey/contracts/raster.py) | 房间/对象几何与开门策略的动态碰撞栅格。 | `derive_navigation`, `derive_arrival_navigation` |
+| [raster.py](../roboodyssey/contracts/raster.py) | 房间/对象几何与开门策略的动态碰撞栅格。 | `derive_navigation`, `derive_arrival_navigation`, `ArchivedCollision` |
 | [references.py](../roboodyssey/contracts/references.py) | 元数据对象身份、区域名称、真实历史和位置变化的统一指代校验/修补。 | `same_location`, `RepairUnavailable`, `area_name`, `object_reference` |
 | [requests.py](../roboodyssey/contracts/requests.py) | 完整请求的实际历史记录、旧契约修补和 mutation 放置校验。 | `history_event`, `prepare_mutation` |
 | [snapshots.py](../roboodyssey/contracts/snapshots.py) | 计划/实际来源隔离、状态版本、快照分支与缓存失效。 | `state_version`, `StateSnapshot`, `StateBranch` |
@@ -317,7 +323,9 @@ RoboOdyssey/
 | 文件 | 内容 / 作用 | 主要函数 / 类 |
 |---|---|---|
 | [__init__.py](../roboodyssey/evaluation/__init__.py) | Python 包入口。 Task scoring, numerical diagnostics and result aggregation. | — |
-| [navigation.py](../roboodyssey/evaluation/navigation.py) | 实际任务起点网格的带权最短路、机器人半径、目标区域和有序路线动态规划。 | `GridDistance`, `box_distance`, `GoalRegion`, `OrderedRoute` |
+| [dynamic_navigation.py](../roboodyssey/evaluation/dynamic_navigation.py) | 柜门交互前后导航证据、逐阶段验证和评分。 | `DynamicNavigation` |
+| [native_navigation.py](../roboodyssey/evaluation/native_navigation.py) | 整机碰撞导航证据、离线重放与独立完成度评分。 | `NativeNavigation` |
+| [navigation.py](../roboodyssey/evaluation/navigation.py) | 实际任务起点网格的带权最短路、机器人半径、目标区域和有序路线动态规划。 | `GridDistance`, `box_distance`, `GoalRegion`, `OrderedRoute`, `NavigationVersions` |
 | [reference.py](../roboodyssey/evaluation/reference.py) | 私有评分参考入口，独立于可执行 Oracle 策略。 | `ScoringReference` |
 | [report.py](../roboodyssey/evaluation/report.py) | 请求/Session/序列及能力统计的唯一汇总实现。 | `write_summary` |
 | [requests.py](../roboodyssey/evaluation/requests.py) | v5 完整请求的运行时 GT 判定与任务计分。 | `evaluate_request`, `request_totals` |
@@ -397,11 +405,13 @@ Importing this package or answers does not import restools or Isaac. | — |
 | 文件 | 内容 / 作用 | 主要函数 / 类 |
 |---|---|---|
 | [__init__.py](../roboodyssey/scenes/__init__.py) | Python 包入口。 Scene package loading, state composition, and Isaac Sim environment. | — |
+| [arrival_slices.py](../roboodyssey/scenes/arrival_slices.py) | 柜体的目标高度切片与进程内缓存。 | `CabinetSlices` |
 | [camera.py](../roboodyssey/scenes/camera.py) | 延迟加载 Isaac 的共用场景打开与持久相机采集。 | `open_scene_stage`, `create_camera`, `SceneCamera` |
 | [dataset_loader.py](../roboodyssey/scenes/dataset_loader.py) | 发布场景集合、Session 和冻结资源的统一读取。 | `canonical_state_from_metadata`, `SessionRecord`, `BenchmarkDataset` |
 | [isaac_backend.py](../roboodyssey/scenes/isaac_backend.py) | Isaac 应用启停、场景工厂、相机预热和视口接入。 | `make_env_factory`, `IsaacBackend` |
 | [isaac_env.py](../roboodyssey/scenes/isaac_env.py) | Isaac 场景、相机、导航/搬运、碰撞、reset 及权威世界状态。 | `EnvConfig`, `IsaacVLNEnv` |
 | [lighting.py](../roboodyssey/scenes/lighting.py) | 准备与执行共用的显式基准照明配置，记录参数并拒绝静默失败。 | `LightingConfig`, `apply_scene_lighting` |
+| [navigation_evidence.py](../roboodyssey/scenes/navigation_evidence.py) | 评测与 Oracle 共用的 PhysX 导航证据身份校验。 | `verify_navigation_evidence` |
 | [request_evidence.py](../roboodyssey/scenes/request_evidence.py) | 面向评分器的当前帧可见性与检查取证。 | `runtime_state`, `observe`, `apply_mutation` |
 | [robot_body.py](../roboodyssey/scenes/robot_body.py) | 本体选择、CPU 列表/校验、USD 配置与资产身份；高层身体位置/朝向同步。 | `robot_assets_root`, `validate_robot_selection`, `RobotSelection`, `resolve_robot`, `main`, `RobotBodyConfig`, `load_robot_profile`, `default_robot_body` 等 14 个定义 |
 
@@ -491,9 +501,11 @@ Importing this package or answers does not import restools or Isaac. | — |
 | [test_comparison.py](../tests/test_comparison.py) | 比较条件拒混、缺失/失败、重复 attempt 与配对汇总回归。 | `make_run`, `ComparisonTests` |
 | [test_contextual_requests.py](../tests/test_contextual_requests.py) | v5 请求、实际 GT、名称/指代与评分契约回归。 | `Env`, `Agent`, `RequestRunnerTests` |
 | [test_data_api_compatibility.py](../tests/test_data_api_compatibility.py) | SceneSpec 与 SceneVersion 公共入口分派、tar、哈希与混合格式拒绝回归。 | `SceneApiCompatibilityTests` |
+| [test_dynamic_navigation.py](../tests/test_dynamic_navigation.py) | 柜门动作分阶段导航证据、顺序目标与快照校验回归。 | `DynamicNavigationTests`, `CabinetSliceCacheTests`, `CabinetRollbackTests`, `CabinetRelationTests`, `NativeNavigationTests` |
 | [test_evaluation_metrics.py](../tests/test_evaluation_metrics.py) | 部分得分、绕路/墙体/目标顺序、reset 计费、参考哈希及新旧评分回归。 | `pose`, `truth`, `trajectory`, `nav_score`, `PathMetricTests`, `SemanticMetricTests`, `ReproducibilityTests` |
 | [test_external_sources.py](../tests/test_external_sources.py) | 目录/tar 加载、恶意归档拒绝及核心交互评分回归。 | `ExternalSourceTests` |
 | [test_navigation_arrival.py](../tests/test_navigation_arrival.py) | 隔墙、门洞、窄缝、物体接近与地点路径距离的统一到达区域回归。 | `goal`, `wall_grid`, `ObstacleAwareArrivalTests` |
+| [test_navigation_evidence.py](../tests/test_navigation_evidence.py) | 导航证据跨版本保存与场景、本体身份校验回归。 | `NavigationEvidenceTests` |
 | [test_observations.py](../tests/test_observations.py) | 固定时钟、慢 Agent 持续收帧、阻塞接收/渲染失败和 JSONL 通信 CPU 回归。 | `ManualTime`, `ObservationTests` |
 | [test_planned_projection.py](../tests/test_planned_projection.py) | 预计语义修补、历史边界、来源拒混与失败原子性回归。 | `PlannedProjectionTests` |
 | [test_policy_runtime.py](../tests/test_policy_runtime.py) | 实际执行、私有输入、原始采集引用及状态分支隔离回归。 | `PolicyRuntimeTests` |

@@ -62,6 +62,18 @@ def write_navigation_npz(path: str | Path, navigation: dict) -> None:
     if navigation.get("robot_profile") is not None:
         profile = json.dumps(navigation["robot_profile"], sort_keys=True, separators=(",", ":"))
         arrays["robot_profile_json"] = _npy(profile, "<U" + str(len(profile)), ())
+    if 'physx_occupancy_json' in navigation:
+        # Preserve the source evidence verbatim through new scene revisions.
+        # Runtime provenance validation is still mandatory before using it.
+        evidence = str(navigation['physx_occupancy_json'])
+        if not isinstance(json.loads(evidence), dict):
+            raise ValueError('PhysX occupancy evidence must be a JSON object')
+        arrays['physx_occupancy_json'] = _npy(evidence, '<U' + str(len(evidence)), ())
+    if 'navigation_derivation_json' in navigation:
+        derivation = str(navigation['navigation_derivation_json'])
+        if not isinstance(json.loads(derivation), dict):
+            raise ValueError('navigation derivation must be a JSON object')
+        arrays['navigation_derivation_json'] = _npy(derivation, '<U' + str(len(derivation)), ())
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, data in arrays.items():
             info = zipfile.ZipInfo(name + ".npy", date_time=(1980, 1, 1, 0, 0, 0))
@@ -79,4 +91,33 @@ def read_navigation_npz(path: str | Path) -> dict:
         result['environment_setup'] = json.loads(result.pop('environment_setup_json'))
     if 'robot_profile_json' in result:
         result['robot_profile'] = json.loads(result.pop('robot_profile_json'))
+    return result
+
+
+def reprofile_cell_navigation(navigation, robot_profile):
+    """Reinflate unexpanded full-cell evidence; never relabel a pose graph as another robot."""
+    from copy import deepcopy
+    import hashlib
+    import numpy as np
+    from ..evaluation.navigation import GridDistance
+
+    evidence_text = str(navigation['physx_occupancy_json'])
+    evidence = json.loads(evidence_text)
+    if (evidence.get('sampling') != 'full_cell_overlap_and_center_floor_support_v3_coplanar_kinematic_initial'
+            or not np.isclose(evidence['robot_height_m'], robot_profile['camera_height_m'], rtol=0)):
+        raise ValueError('new robot requires resampling collision geometry at its height')
+    result = deepcopy(navigation)
+    radius = float(robot_profile['robot_radius_m'])
+    grid = GridDistance(result['static_base_occupancy'], result['origin_xy'], result['resolution'], radius)
+    result['static_occupancy'] = grid.blocked.astype('uint8').tolist()
+    result['robot_radius'] = radius
+    result['robot_profile'] = deepcopy(robot_profile)
+    result['navigation_derivation_json'] = json.dumps({
+        'method': 'reinflate_full_cell_evidence_v1',
+        'initial_pose_policy': 'combined_collision_clearance_v1',
+        'source_evidence_sha256': hashlib.sha256(evidence_text.encode()).hexdigest(),
+        'source_radius_m': evidence['robot_radius_m'], 'target_radius_m': radius,
+        'target_profile': robot_profile,
+        'scope': 'conservative_circle_reference_not_native_robot_reachability',
+    }, sort_keys=True)
     return result

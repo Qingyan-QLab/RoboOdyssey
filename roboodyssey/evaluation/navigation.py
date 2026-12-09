@@ -10,7 +10,7 @@ import math
 import numpy as np
 
 
-NAVIGATION_REFERENCE_VERSION = 'grid_distance_v2_obstacle_aware_arrival'
+NAVIGATION_REFERENCE_VERSION = 'grid_distance_v3_cabinet_height_slices'
 
 class GridDistance:
     def __init__(self, blocked, origin, resolution, radius=0.0, door_blocked=None,
@@ -390,3 +390,39 @@ class OrderedRoute:
         if self.reached(point, stage):
             return self.distance(point, stage+1, remaining_route=True) if remaining_route else 0.0
         return self.grid.query((self.chain if remaining_route else self.single)[stage], point)
+
+
+class NavigationVersions:
+    """Persist immutable, action-indexed snapshots of runtime navigation."""
+
+    def __init__(self, directory):
+        from pathlib import Path
+        self.directory = Path(directory)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.version = -1
+        self.current = None
+
+    def capture(self, snapshot, *, force=False):
+        from ..evaluation.transfer import collision_digest
+        from ..artifacts.layout import sha256_file
+        from copy import deepcopy
+        import os
+        grid = GridDistance(**snapshot)
+        digest = collision_digest(grid)
+        if not force and self.current is not None and digest == self.current['collision_sha256']:
+            return deepcopy(self.current)
+        version = self.version + 1
+        name = 'navigation.npz' if version == 0 else f'navigation_{version:03d}.npz'
+        path = self.directory / name
+        if path.exists():
+            raise FileExistsError(path)
+        temporary = path.with_suffix('.tmp.npz')
+        try:
+            grid.save(temporary)
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        self.version = version
+        self.current = {'version': version, 'file': name,
+                        'sha256': sha256_file(path), 'collision_sha256': digest}
+        return deepcopy(self.current)

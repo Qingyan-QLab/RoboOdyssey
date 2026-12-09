@@ -27,6 +27,8 @@ def make_env_factory(
     def factory(scene_id: str, initial_state: dict, session_id: str):
         with np.load(dataset.navigation_path(scene_id), allow_pickle=False) as archive:
             navigation = {key: archive[key].copy() for key in archive.files}
+        from .navigation_evidence import verify_navigation_evidence
+        verify_navigation_evidence(navigation, dataset, scene_id, camera_config)
         env = IsaacVLNEnv(
             dataset.scene_asset(scene_id),
             camera_config or EnvConfig(camera_prim_path="/World/LongTermBenchmark/Camera"),

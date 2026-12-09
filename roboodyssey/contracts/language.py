@@ -359,9 +359,15 @@ def render(expression, slots):
 def render_request(template, slots=None, introductions=None):
     slots = template["preview_slots"] if slots is None else slots
     introductions = template["introductions"] if introductions is None else introductions
-    return " ".join(
-        [
-            *(render(i["snapshot"]["expression"], i["slots"]) for i in introductions),
-            render(template["main"]["expression"], slots),
-        ]
-    )
+    if template.get('cabinet_actions'):
+        actions = template['cabinet_actions']
+        if len(actions) != len(template['goals']) or any(a not in (None, 'open', 'close') for a in actions):
+            raise ValueError('invalid cabinet action sequence')
+        clauses = []
+        for index, action in enumerate(actions):
+            target = slots.get(f'target_{index}', slots['target'])
+            clauses.append(f"{action.capitalize()} the doors of {target}" if action else f"Go to {target}")
+        instruction = ". Then ".join(clauses) + "."
+    else:
+        instruction = render(template["main"]["expression"], slots)
+    return " ".join([*(render(i["snapshot"]["expression"], i["slots"]) for i in introductions), instruction])

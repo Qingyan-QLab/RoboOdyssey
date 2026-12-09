@@ -89,6 +89,10 @@ def progress_fraction(distance, tolerance, baseline):
 
 
 def navigation_diagnostics(truth, state, actions, outcome, *, near_margin_m=.5, navigation=None):
+    from .native_navigation import NativeNavigation
+    if isinstance(navigation, NativeNavigation):
+        navigation.validate(actions)
+        return None  # XY geodesic distance diagnostics do not apply to SE(2).
     goals = truth['goals']
     if not goals or any(g['goal_kind'] not in NAVIGATION for g in goals):
         return None
@@ -521,6 +525,8 @@ def analyze_run(root, *, near_margin_m=.5, rescore=False, reference_dataset=None
                     grid = None
                     if rescore or outcome.get('evaluation') or has_navigation:
                         reference=task.get('metric_reference',{'status':'unavailable','reason':'reference_not_recorded'})
+                        if reference.get('kind') == 'native_body_navigation_v1':
+                            reference=outcome.get('evaluation', {}).get('reference', reference)
                         grid=load_reference(reference,path)
                         if reference.get('status')=='ready':
                             sources.add(path/reference['file'])

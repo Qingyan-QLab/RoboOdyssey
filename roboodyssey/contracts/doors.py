@@ -82,3 +82,92 @@ def verify_open_doors(stage, profile: dict, *, tolerance: float = 1e-4) -> dict:
             raise ValueError(f'open-door USD/planning geometry mismatch: {door["object_id"]}: {error}')
         rows.append({'object_id': door['object_id'], 'max_bounds_error_m': error})
     return {'status': 'passed', 'scope': 'usd_collider_bounds_not_physics_rollout', 'doors': rows}
+
+
+def cabinet_open_transforms(stage, root_path, joint_records):
+    """Compute open leaf world transforms from authored revolute joint frames."""
+    from pxr import Gf, UsdGeom, UsdPhysics
+
+    cache = UsdGeom.XformCache()
+    result = {}
+    for record in joint_records:
+        path = record['prim_path']
+        if record.get('joint_type') != 'revolute' or not path.startswith(root_path + '/doors/'):
+            continue
+        joint = UsdPhysics.RevoluteJoint(stage.GetPrimAtPath(path))
+        if not joint:
+            raise ValueError('missing cabinet revolute joint: ' + path)
+        parents = joint.GetBody0Rel().GetTargets()
+        leaves = joint.GetBody1Rel().GetTargets()
+        if len(parents) != 1 or len(leaves) != 1 or not str(leaves[0]).startswith(root_path + '/doors/'):
+            raise ValueError('unsupported cabinet joint bodies: ' + path)
+        parent = cache.GetLocalToWorldTransform(stage.GetPrimAtPath(parents[0]))
+        local = joint.GetLocalRot0Attr().Get()
+        pivot = parent.Transform(Gf.Vec3d(joint.GetLocalPos0Attr().Get()))
+        axis = {'X': Gf.Vec3d(1, 0, 0), 'Y': Gf.Vec3d(0, 1, 0), 'Z': Gf.Vec3d(0, 0, 1)}[joint.GetAxisAttr().Get()]
+        axis = parent.TransformDir(Gf.Rotation(Gf.Quatd(local.GetReal(), Gf.Vec3d(local.GetImaginary()))).TransformDir(axis)).GetNormalized()
+        delta = float(record['open_position']) - float(record['closed_position'])
+        before = Gf.Matrix4d(1).SetTranslate(-pivot)
+        rotation = Gf.Matrix4d(1).SetRotate(Gf.Rotation(axis, delta))
+        after = Gf.Matrix4d(1).SetTranslate(pivot)
+        leaf = stage.GetPrimAtPath(leaves[0])
+        world = cache.GetLocalToWorldTransform(leaf) * before * rotation * after
+        result[str(leaves[0])] = world
+    return result
+
+
+def cabinet_relation(objects, target_id):
+    """Find an operable enclosing cabinet from current 3-D geometry.
+
+    USD ancestry is preferred when available. Otherwise require the target center and a majority of its 3-D
+    AABB volume inside a unique cabinet, not just a 2-D overlap. This is
+    structural evidence for a prerequisite, not proof of manipulation reach.
+    Ambiguities are returned explicitly so callers cannot silently guess.
+    """
+    import math
+    from .state import geometry
+
+    entities = objects if isinstance(objects, dict) else {o['object_id']: o for o in objects}
+    target = entities.get(target_id, {})
+    none = dict(status='none', cabinet_id=None, candidates=[], evidence=None)
+    if target.get('held') or target.get('category', '').casefold() == 'cabinet':
+        return none
+    def bounds(obj):
+        box = geometry(obj).get('world_aabb')
+        if (not box or any(len(box.get(k, [])) != 3 for k in ('min', 'max'))
+                or not all(math.isfinite(v) for k in ('min', 'max') for v in box[k])
+                or any(a >= b for a, b in zip(box['min'], box['max']))):
+            return None
+        return box
+    box = bounds(target)
+    if box is None:
+        return none
+    ancestry, enclosed = [], []
+    for oid, cabinet in entities.items():
+        root = cabinet.get('prim_path', '')
+        if (cabinet.get('category', '').casefold() != 'cabinet' or not root
+                or not any(j.get('joint_type') == 'revolute'
+                           and j.get('prim_path', '').startswith(root + '/doors/')
+                           for j in cabinet.get('physics', {}).get('joints', []))):
+            continue
+        if target.get('room_id') != cabinet.get('room_id'):
+            continue
+        outer = bounds(cabinet)
+        if outer is None:
+            continue
+        center = [(a+b)/2 for a,b in zip(box['min'], box['max'])]
+        volume = math.prod(box['max'][i]-box['min'][i] for i in range(3))
+        overlap = math.prod(max(0., min(box['max'][i], outer['max'][i]) -
+                                max(box['min'][i], outer['min'][i])) for i in range(3))
+        inside = all(outer['min'][i] <= center[i] <= outer['max'][i] for i in range(3))
+        # Some contents protrude above a shelf envelope; reject objects resting
+        # on top, but do not require every millimetre of a bottle to be enclosed.
+        if not inside or overlap / volume <= .5 or box['min'][2] >= outer['max'][2] - .005:
+            continue
+        enclosed.append(oid)
+        if target.get('prim_path', '').startswith(root + '/'):
+            ancestry.append(oid)
+    matches = sorted(ancestry or enclosed)
+    return dict(status='matched' if len(matches) == 1 else 'ambiguous' if matches else 'none',
+                cabinet_id=matches[0] if len(matches) == 1 else None, candidates=matches,
+                evidence='usd_ancestry_and_3d_containment' if ancestry else '3d_containment' if matches else None)

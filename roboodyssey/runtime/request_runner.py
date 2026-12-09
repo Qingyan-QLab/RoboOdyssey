@@ -14,9 +14,11 @@ from roboodyssey.contracts.contextual import (
     RuntimeContractError,
 )
 from ..evaluation.requests import evaluate_request, request_totals, SUCCESS_RULE_VERSION
-from ..evaluation.navigation import GridDistance, OrderedRoute
+from ..evaluation.navigation import GridDistance, OrderedRoute, NavigationVersions
 from ..evaluation.task_metrics import evaluate_metrics, prepare_reference
 from ..evaluation.transfer import TransferReference, collision_digest
+from ..evaluation.dynamic_navigation import DynamicNavigation
+from ..evaluation.native_navigation import NativeNavigation
 from .environment import RequestEnvironment, RequestEnvironmentFactory
 from .session_runner import _jsonable, _merge_memory
 from .observations import capture_observation
@@ -160,6 +162,10 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
             clock.start('session', session.session_id, clock.session_seconds(session))
             output = create_session(runner.output_root, scene_id, session.session_id)
             results, pending, resets = ([], None, 0)
+            versions = None
+            if hasattr(env, 'evaluation_navigation'):
+                versions = NavigationVersions(output / 'navigation')
+                versions.capture(env.evaluation_navigation())
             runner._current_output, runner._current_session_id = (
                 output,
                 session.session_id,
@@ -309,6 +315,18 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                     arrival_route = (OrderedRoute(metric_grid, [g for g in gt['goals']
                                      if g['goal_kind'] in {'visit','establish_place','revisit_place'}])
                                      if isinstance(metric_grid, GridDistance) else None)
+                    dynamic_navigation = metric_grid if isinstance(metric_grid, NativeNavigation) else None
+                    if dynamic_navigation is not None:
+                        dynamic_navigation.goals = deepcopy(gt["goals"])
+                        arrival_route = dynamic_navigation
+                    from ..contracts.doors import cabinet_relation
+                    if isinstance(metric_grid, GridDistance) and any(
+                            g['success_criteria'].get('cabinet_action') or
+                            (g['goal_kind'] in {'visit', 'establish_place'} and
+                             cabinet_relation(before['objects'], g['target']['object_ids'][0])['cabinet_id'])
+                            for g in gt['goals']):
+                        dynamic_navigation = DynamicNavigation(metric_grid, gt['goals'])
+                        arrival_route = dynamic_navigation
                     task_started = clock.start(
                         "task", task["task_id"], clock.options["task_timeout"]
                     )
@@ -358,6 +376,8 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                             ledger = repair["name_ledger"]
                         observations.extend(evidence)
                         poses.append(deepcopy(env.get_agent_pose()))
+                        if isinstance(dynamic_navigation, NativeNavigation):
+                            dynamic_navigation.capture(env)
                         events.emit(
                             "agent_request",
                             task_id=task["task_id"],
@@ -375,6 +395,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                                 observations=deepcopy(observations),
                                 feedback=deepcopy(actions[-1]['result']) if actions else None,
                                 reference=metric_grid, metric_reference=deepcopy(metric_reference),
+                                navigation_history=dynamic_navigation,
                                 raw_public_observation=public_observation(observation, cache, ledger),
                                 navigation_snapshot=deepcopy(env.evaluation_navigation())
                                 if hasattr(env, 'evaluation_navigation') else None,
@@ -492,11 +513,25 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                             prefix = 'navigation' if navigation_task else 'transfer'
                             event[prefix+'_collision_before_sha256'] = collision_before
                             event[prefix+'_collision_after_sha256'] = collision_digest(env.evaluation_navigation())
+                        if versions is not None:
+                            event['navigation_version_before'] = deepcopy(versions.current)
+                            changed_door = (name in {'open', 'close'} and info.get('success')
+                                            and info.get('reason') in {'opened', 'closed'})
+                            event['navigation_version_after'] = versions.capture(
+                                env.evaluation_navigation(), force=changed_door)
+                        if (dynamic_navigation is not None and not isinstance(dynamic_navigation, NativeNavigation) and name in {'open', 'close'}
+                                and info.get('success') and info.get('reason') in {'opened', 'closed'}):
+                            metric_grid = GridDistance(**env.evaluation_arrival(gt['goals']))
+                            dynamic_navigation.append(len(actions), metric_grid)
+                        if isinstance(dynamic_navigation, NativeNavigation):
+                            dynamic_navigation.capture(env)
                         actions.append(event)
                         poses.append(event["after"])
                         event["event_id"] = (
                             f"{session.session_id}:{events.counter + 1:06d}"
                         )
+                        if isinstance(dynamic_navigation, NativeNavigation):
+                            dynamic_navigation.record_edge(env, event)
                         append(session_file(output, "action_changelog.jsonl"), event)
                         events.emit(
                             "reset" if reset_executed else "step",
@@ -552,6 +587,8 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                     result["task_timing"]["elapsed_seconds"] = (
                         result["task_timing"]["finished_monotonic_s"] - task_started
                     )
+                    if dynamic_navigation is not None:
+                        metric_reference = dynamic_navigation.save(output, task['task_id'])
                     result["evaluation"] = evaluate_metrics(
                         gt,
                         before,
@@ -560,7 +597,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                         actions,
                         result,
                         reference=metric_reference,
-                        grid=metric_grid,
+                        grid=dynamic_navigation or metric_grid,
                         timing=result["task_timing"],
                     )
                     evidence = {e["goal_id"]: e for e in evaluated["goals"]}

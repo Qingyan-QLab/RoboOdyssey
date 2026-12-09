@@ -248,7 +248,7 @@ def navigation_task(
         },
         "success_criteria": {
             "target_distance_type": "aabb_2d" if target.get("object_ids") else "point",
-            "position_tolerance_m": 0.8,
+            "position_tolerance_m": 1.2,
             "orientation_tolerance_deg": None,
             "collision_allowed": True,
         },

@@ -130,9 +130,12 @@ class BenchmarkDataset:
             raise FileNotFoundError(path)
         return path
 
-    def scene_metadata(self, scene_id: str) -> dict[str, Any]:
+    def scene_metadata_path(self, scene_id: str) -> Path:
         self.scene_entry(scene_id)
-        return _read_json(self._requests.path("scene_metainfo"))
+        return self._requests.path("scene_metainfo")
+
+    def scene_metadata(self, scene_id: str) -> dict[str, Any]:
+        return _read_json(self.scene_metadata_path(scene_id))
 
     def scene_build(self, scene_id: str) -> dict[str, Any]:
         self.scene_entry(scene_id)

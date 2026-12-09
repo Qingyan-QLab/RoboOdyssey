@@ -78,6 +78,9 @@ def completed(goals, state, *, navigation=None):
         box = (goal['fixed_target_geometry'] if kind == 'revisit_place' else geometry(state['objects'][oid]))['world_aabb']
         if navigation is None:
             return None  # No obstacle evidence means no proved exclusion.
+        from ..evaluation.native_navigation import NativeNavigation
+        if isinstance(navigation, NativeNavigation):
+            return None  # Native arrival is recorded after dispatch, never guessed from XY.
         from ..evaluation.navigation import GoalRegion
         prepared = deepcopy(goal)
         prepared['expected_outcome'] = {'target_geometry': {'world_aabb_xy': box}}
@@ -333,9 +336,31 @@ def instantiate_request_v3(public, truth, template, cache, state, history, intro
             goal['state_assumption']=state_source+'_predispatch_state'
             for stale in ('reference_trajectory','reference_stages','reference_actions','placement_validation'):
                 goal.pop(stale,None)
+        # Introduce prerequisite cabinets without adding scored goals or private IDs
+        # to the public action protocol. Old visit-only tasks can then open them.
+        from .doors import cabinet_relation
+        for goal in runtime['goals']:
+            if goal['goal_kind'] not in {'visit', 'establish_place'} or goal['success_criteria'].get('cabinet_action'):
+                continue
+            relation = cabinet_relation(state['objects'], goal['target']['object_ids'][0])
+            cid = relation['cabinet_id']
+            if cid is None:
+                continue
+            key = 'objects/' + cid
+            if key in introduced or any(i['key'] == key for i in intros):
+                continue
+            name = names.get(cid, {}).get('en')
+            if not name:
+                raise RuntimeContractError('prerequisite cabinet lacks an approved name: ' + cid)
+            original = next((i for i in template['introductions'] if i['key'] == key), None)
+            description = introduction_reference(cache, state, cid, hides_room=False, original=original)
+            intros.append({'key': key, 'snapshot': deepcopy(original['snapshot'] if original else template['introduction_fallback']),
+                           'slots': {'description': description, 'name': name}})
+            record['steps'].append('introduce_cabinet_prerequisite')
         text=render_request(frozen,slots,intros)
         record['steps'].append('render_frozen_semantics_and_refresh_gt')
-        completion=completed(runtime['goals'],state,navigation=navigation)
+        completion=(None if any(g['success_criteria'].get('cabinet_action') for g in runtime['goals'])
+                    else completed(runtime['goals'],state,navigation=navigation))
         if completion is not None:
             record.update(scored=False,reason_code='already_satisfied',completion_evidence=completion)
             return {'status':'already_satisfied','public_task':None,'runtime_ground_truth':runtime,'repair_record':record,'name_ledger':introduced}

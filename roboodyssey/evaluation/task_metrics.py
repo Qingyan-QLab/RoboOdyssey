@@ -5,13 +5,15 @@ import math
 from pathlib import Path
 
 from .navigation import GridDistance, OrderedRoute
+from .dynamic_navigation import DynamicNavigation
+from .native_navigation import NativeNavigation, NATIVE_METRIC_VERSION
 from .metrics.qa import contextual_answer_correct
 from .transfer import TransferReference, TRANSFER_POLICY, transfer_metric, collision_digest
 from ..artifacts.layout import local_path, safe_id, sha256_file
 
 
 METRIC_VERSION = 'progress_path_v4'
-SUPPORTED_METRIC_VERSIONS = {METRIC_VERSION}
+SUPPORTED_METRIC_VERSIONS = {METRIC_VERSION, NATIVE_METRIC_VERSION}
 NAVIGATION = {'visit', 'establish_place', 'revisit_place'}
 METRIC_POLICY = {
     'version': METRIC_VERSION, 'range': [0, 100],
@@ -28,6 +30,11 @@ METRIC_POLICY = {
 
 def prepare_reference(env, truth, session):
     """Freeze real task-start geometry. A missing reference is explicit, not zero."""
+    if getattr(env, 'native_navigation_enabled', False) and all(g['goal_kind'] in NAVIGATION for g in truth['goals']):
+        grid = NativeNavigation(truth['goals'], env.native_navigation_identity())
+        return grid.save(session, truth['task_id']+'_initial'), grid
+    if getattr(env, 'native_navigation_enabled', False):
+        return {'status': 'unavailable', 'reason': 'native_mixed_or_transfer_metric_not_implemented'}, None
     transfer = any(g['goal_kind'] == 'transfer' for g in truth['goals'])
     if not transfer and not any(g['goal_kind'] in NAVIGATION for g in truth['goals']):
         return {'status': 'not_required'}, None
@@ -68,6 +75,10 @@ def prepare_reference(env, truth, session):
 def load_reference(reference, session):
     if reference.get('status') != 'ready':
         return None
+    if reference.get('kind') == 'native_body_navigation_v1':
+        return NativeNavigation.load(reference, session)
+    if reference.get('kind') == 'cabinet_navigation_stages_v1':
+        return DynamicNavigation.load(reference, session)
     file = local_path(session, reference['file'])
     if sha256_file(file) != reference['sha256']:
         raise ValueError('navigation reference checksum mismatch')
@@ -94,6 +105,8 @@ def navigation_reference_changed(grid, actions):
 
 def navigation_metric(truth, grid, poses, actions):
     """Use only the ordered completed prefix; never sum independent best passes."""
+    if isinstance(grid, DynamicNavigation):
+        return grid.metric(truth, poses, actions)
     goals = [g for g in truth['goals'] if g['goal_kind'] in NAVIGATION]
     route = OrderedRoute(grid, goals)
     if not poses:
@@ -180,6 +193,8 @@ def navigation_metric(truth, grid, poses, actions):
 
 def evaluate_metrics(truth, before, after, poses, actions, outcome, *, reference=None, grid=None,
                      timing=None, metric_version=METRIC_VERSION):
+    if isinstance(grid, NativeNavigation):
+        metric_version = NATIVE_METRIC_VERSION
     if metric_version not in SUPPORTED_METRIC_VERSIONS:
         raise ValueError('unsupported evaluation metric version: '+str(metric_version))
     reference = reference or {'status': 'unavailable', 'reason': 'reference_not_recorded'}
@@ -229,7 +244,7 @@ def evaluate_metrics(truth, before, after, poses, actions, outcome, *, reference
                 completed = nav['goals_completed']
                 partial = max(0.0, nav['progress_score']/100*len(nav_goals)-completed)
                 progress = 1.0 if nav_index < completed else partial if nav_index == completed else 0.0
-                score = 100*progress*nav['path_efficiency']
+                score = 100*progress if isinstance(grid, NativeNavigation) else 100*progress*nav['path_efficiency']
             else:
                 score = None
             nav_index += 1
