@@ -175,5 +175,174 @@ class ObstacleAwareArrivalTests(unittest.TestCase):
         self.assertFalse(route.reached([1.65, 2.05], 0))
 
 
+class PhysxReferenceTests(unittest.TestCase):
+    def setUp(self):
+        from copy import deepcopy
+        from roboodyssey.contracts.raster import derive_navigation
+        from roboodyssey.contracts.doors import POLICY, profile_digest
+        from roboodyssey.scenes.request_evidence import NAVIGATION_GEOMETRY_VERSION
+        self.rooms = [{'room_id': 'room', 'boundary_polygon': [[0,0], [4,0], [4,4], [0,4]]}]
+        self.obj = {'object_id': 'cabinet', 'category': 'cabinet', 'room_id': 'room',
+                    'geometry': {'world_aabb': {'min': [1,1,0], 'max': [3,3,1]}}}
+        grid = derive_navigation(self.rooms, [], resolution=.1, robot_radius=0)
+        height, width = len(grid['room_labels']), len(grid['room_labels'][0])
+        self.setup = {'schema_version': 1, 'policy': POLICY, 'doors': [], 'inputs': {'scene': 'hash'}}
+        self.record = {'initial_geometry': deepcopy(self.obj['geometry']),
+                       'reference_geometry': deepcopy(self.obj['geometry']),
+                       'whole_height_sampled': True, 'static': [[11,y] for y in range(11,31)]
+                       + [[30,y] for y in range(11,31)] + [[x,30] for x in range(11,31)], 'dynamic': []}
+        self.source = {'version': NAVIGATION_GEOMETRY_VERSION, 'complete': True,
+            'inputs': {'scene': 'hash'}, 'door_state_sha256': profile_digest(self.setup),
+            'origin_xy': grid['origin_xy'], 'resolution': .1, 'width': width, 'height': height,
+            'floor_height': 0., 'collision_state_sha256': 'state', 'source_roots': ['/root'],
+            'ground_cells': [[x,y] for y in range(height) for x in range(width)
+                             if grid['room_labels'][y][x]], 'static_cells': [[35,35]],
+            'objects': {'cabinet': self.record}}
+        self.setup['navigation_geometry'] = self.source
+
+    def grid(self, objects=None):
+        from roboodyssey.contracts.raster import derive_navigation
+        return derive_navigation(self.rooms, [self.obj] if objects is None else objects,
+            resolution=.1, robot_radius=.29, environment_setup=self.setup)
+
+    def test_hollow_cabinet_and_frame_preserve_free_space_and_actual_panels(self):
+        grid = self.grid()
+        self.assertFalse(grid['static_occupancy'][20][20])
+        self.assertTrue(grid['static_base_occupancy'][20][11])
+        self.assertTrue(grid['static_base_occupancy'][35][35])
+        self.assertEqual(grid['method'], 'physx_cell_circle_grid')
+
+    def test_missing_initial_geometry_cannot_silently_fill_an_aabb(self):
+        del self.record['initial_geometry']
+        with self.assertRaisesRegex(ValueError, 'missing initial_geometry'):
+            self.grid()
+
+    def test_incomplete_or_stale_evidence_never_yields_a_map(self):
+        from copy import deepcopy
+        for key, bad in [('complete', False), ('version', 'unknown'), ('resolution', .05),
+                         ('door_state_sha256', 'wrong'), ('inputs', {'scene': 'other'})]:
+            source = deepcopy(self.source)
+            self.source[key] = bad
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'inconsistent'):
+                self.grid()
+            self.source.clear()
+            self.source.update(source)
+
+    def test_moving_and_holding_do_not_resurrect_initial_occupancy(self):
+        from copy import deepcopy
+        from roboodyssey.contracts.placement import translated_entity
+        self.record['static'] = [[11,11]]
+        self.obj['geometry']['world_aabb'] = {'min':[1,1,0], 'max':[1.2,1.2,.2]}
+        self.record.update(initial_geometry=deepcopy(self.obj['geometry']),
+                           reference_geometry=deepcopy(self.obj['geometry']))
+        moved = translated_entity(self.obj, {'min':[2,1,0], 'max':[2.2,1.2,.2]}, 'room')
+        grid = self.grid([moved])
+        self.assertFalse(grid['static_base_occupancy'][11][11])
+        self.assertTrue(grid['static_base_occupancy'][11][21])
+        moved['held'] = True
+        moved['geometry']['world_aabb'] = {'min':[2,1,2], 'max':[2.2,1.2,2.2]}
+        self.assertFalse(self.grid([moved])['static_base_occupancy'][11][21])
+        self.assertFalse(self.grid([])['static_base_occupancy'][11][11])
+
+    def test_height_limited_cells_require_resampling_when_lowered(self):
+        from roboodyssey.contracts.placement import translated_entity
+        self.record['whole_height_sampled'] = False
+        moved = translated_entity(self.obj, {'min':[1,1,.2], 'max':[3,3,1.2]}, 'room')
+        with self.assertRaisesRegex(ValueError, 'fresh PhysX samples'):
+            self.grid([moved])
+
+    def test_live_object_samples_override_frozen_cells(self):
+        from copy import deepcopy
+        live = deepcopy(self.obj)
+        live['geometry']['navigation'] = {**self.record, 'static': [[20,20]]}
+        grid = self.grid([live])
+        self.assertFalse(grid['static_base_occupancy'][20][11])
+        self.assertTrue(grid['static_base_occupancy'][20][20])
+
+    def test_runtime_reuses_verified_shape_state_and_binds_live_anchor(self):
+        from copy import deepcopy
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from roboodyssey.scenes.request_evidence import runtime_navigation_geometry
+        env = SimpleNamespace(_environment_setup=self.setup, stage=object())
+        objects = {'cabinet': deepcopy(self.obj)}
+        with patch('roboodyssey.scenes.request_evidence.collision_state', return_value='state'), \
+             patch('roboodyssey.scenes.request_evidence.sample_navigation_geometry') as sample:
+            runtime_navigation_geometry(env, objects)
+            sample.assert_not_called()
+        self.assertEqual(objects['cabinet']['geometry']['navigation']['initial_geometry'], self.record['initial_geometry'])
+        objects['cabinet']['geometry']['navigation']['static'].clear()
+        self.assertTrue(self.record['static'])
+
+    def test_npz_round_trip_preserves_baselines_and_read_path(self):
+        from roboodyssey.contracts.navigation_io import read_navigation_npz, write_navigation_npz
+        grid = self.grid()
+        grid['scene_id'] = 'test'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/'navigation.npz'
+            write_navigation_npz(path, grid)
+            restored = read_navigation_npz(path)
+        self.assertEqual(restored['environment_setup'], self.setup)
+        self.setup = restored['environment_setup']
+        self.assertFalse(self.grid()['static_base_occupancy'][20][20])
+
+    def test_circle_inflation_matches_runtime_at_edges_and_tangency(self):
+        from roboodyssey.contracts.raster import _inflate_occupancy
+        raw = np.zeros((40,40), dtype=bool)
+        raw[20,20] = True
+        for radius in (0., .025, .29, .3):
+            np.testing.assert_array_equal(_inflate_occupancy(raw.tolist(), radius, .05),
+                                          GridDistance(raw, [0,0], .05, radius).blocked)
+        self.assertFalse(_inflate_occupancy(raw.tolist(), .29, .05)[26][26])
+
+
+class HeldGeometrySamplingTests(unittest.TestCase):
+    def test_excluded_held_collider_is_not_required_or_rasterized(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        try:
+            from pxr import Usd, UsdGeom, UsdPhysics
+        except ImportError:
+            self.skipTest('USD libraries unavailable')
+        from roboodyssey.scenes.request_evidence import sample_navigation_geometry
+        stage = Usd.Stage.CreateInMemory()
+        UsdGeom.SetStageMetersPerUnit(stage, 1.)
+        UsdGeom.SetStageUpAxis(stage, 'Z')
+        for path, center in [('/root/ground', (0., 0., -.1)),
+                             ('/root/wall', (0., 0., .5)),
+                             ('/root/bag/mesh', (.5, .5, .5))]:
+            cube = UsdGeom.Cube.Define(stage, path)
+            cube.CreateSizeAttr(.2)
+            cube.AddTranslateOp().Set(center)
+            UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+        def overlap(half, center, rotation, callback, any_hit):
+            # The held body's newly authored pose has no cooked shape yet.
+            # A stale held hit may still occur during full-cell rasterization.
+            paths = ['/root/ground', '/root/wall']
+            if half[2] > .7:
+                paths.append('/root/bag/mesh')
+            for path in paths:
+                callback(SimpleNamespace(collision=path, rigid_body=path))
+        def ray(origin, direction, distance, callback):
+            callback(SimpleNamespace(collision='/root/ground', normal=(0, 0, 1),
+                                     position=(origin[0], origin[1], 0)))
+        query = SimpleNamespace(overlap_box=overlap, raycast_all=ray)
+        objects = [{'object_id': 'bag', 'prim_path': '/root/bag', 'held': True,
+                    'geometry': {'world_aabb': {'min': [.4, .4, .4], 'max': [.6, .6, .6]}}}]
+        rooms = [{'floor_height': 0., 'floor_geometry_source': '/root/ground'}]
+        grid = {'origin_xy': [0., 0.], 'resolution': 1., 'room_labels': [[1]]}
+        carb = SimpleNamespace(Float3=lambda *v: v, Float4=lambda *v: v)
+        with patch.dict('sys.modules', {'carb': carb}):
+            result = sample_navigation_geometry(stage, objects, rooms, grid, inputs={},
+                door_state_sha256='door', query=query, excluded_paths=['/root/bag'])
+            self.assertEqual(result['objects']['bag']['static'], [])
+            self.assertEqual(result['objects']['bag']['dynamic'], [])
+            self.assertEqual(result['collision_paths'], ['/root/wall'])
+            self.assertEqual(result['static_cells'], [[0, 0]])
+            with self.assertRaisesRegex(RuntimeError, 'enabled collider missing.*bag/mesh'):
+                sample_navigation_geometry(stage, objects, rooms, grid, inputs={},
+                    door_state_sha256='door', query=query)
+
+
 if __name__ == '__main__':
     unittest.main()

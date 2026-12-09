@@ -63,5 +63,98 @@ class SceneCameraTests(unittest.TestCase):
             LightingConfig(dome_intensity=-1)
 
 
+class SimulationAppLaunchTests(unittest.TestCase):
+    def test_provider_settings_and_ready_after_constructor(self):
+        import hashlib
+        import os
+        from pathlib import Path
+        import tempfile
+        from roboodyssey.scenes.isaac_backend import simulation_app
+
+        reader, writer = os.pipe()
+        os.set_blocking(reader, False)
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                experience = Path(directory) / 'headless.kit'
+                experience.write_text('[package]\n')
+                env = {'SESSION_RUNTIME_PROVIDER': 'cpfs',
+                       'BUILDER_ISAAC_EXPERIENCE': str(experience),
+                       'BUILDER_ISAAC_EXPERIENCE_SHA256': hashlib.sha256(experience.read_bytes()).hexdigest(),
+                       'BUILDER_PHYSICAL_GPU': '3', 'CUDA_VISIBLE_DEVICES': '3',
+                       'BUILDER_ISAAC_CPU_THREADS': '8',
+                       'BUILDER_ISAAC_EXTRA_ARGS': '["--/app/cache=/owned/cache"]',
+                       'SESSION_ISAAC_READY_FD': str(writer)}
+                app = Mock()
+                def construct(settings, **kwargs):
+                    with self.assertRaises(BlockingIOError):
+                        os.read(reader, 1)
+                    self.assertEqual(settings, {'headless': True, 'active_gpu': 3,
+                        'physics_gpu': 0, 'multi_gpu': False, 'limit_cpu_threads': 8,
+                        'extra_args': ['--existing', '--/app/cache=/owned/cache']})
+                    self.assertEqual(kwargs, {'experience': str(experience)})
+                    return app
+                settings = {'headless': True, 'active_gpu': 0, 'physics_gpu': 0,
+                            'extra_args': ['--existing']}
+                with patch.dict(os.environ, env, clear=True), \
+                     patch.dict('sys.modules', {'isaacsim': SimpleNamespace(SimulationApp=construct)}):
+                    self.assertIs(simulation_app(settings), app)
+                    writer = None  # The helper closes its dedicated descriptor.
+                    self.assertNotIn('SESSION_ISAAC_READY_FD', os.environ)
+                    self.assertEqual(os.read(reader, 2), b'R')
+                    self.assertEqual(os.read(reader, 1), b'')
+                self.assertEqual(settings['active_gpu'], 0)
+                self.assertEqual(settings['extra_args'], ['--existing'])
+        finally:
+            os.close(reader)
+            if writer is not None:
+                os.close(writer)
+
+    def test_bad_provider_settings_never_start_kit(self):
+        import os
+        from roboodyssey.scenes.isaac_backend import simulation_app
+        constructor = Mock()
+        for env in ({'SESSION_RUNTIME_PROVIDER': 'cpfs'},
+                    {'BUILDER_ISAAC_EXTRA_ARGS': '{}'},
+                    {'BUILDER_ISAAC_CPU_THREADS': '0'},
+                    {'BUILDER_PHYSICAL_GPU': '-1'},
+                    {'BUILDER_ISAAC_EXPERIENCE': '/missing.kit',
+                     'BUILDER_ISAAC_EXPERIENCE_SHA256': '0' * 64},
+                    {'SESSION_ISAAC_READY_FD': '1'}):
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True), \
+                 patch.dict('sys.modules', {'isaacsim': SimpleNamespace(SimulationApp=constructor)}):
+                with self.assertRaises(ValueError):
+                    simulation_app({'headless': True})
+        constructor.assert_not_called()
+
+    def test_constructor_failure_does_not_signal_ready(self):
+        import os
+        from roboodyssey.scenes.isaac_backend import simulation_app
+        reader, writer = os.pipe()
+        os.set_blocking(reader, False)
+        try:
+            with patch.dict(os.environ, {'SESSION_ISAAC_READY_FD': str(writer)}, clear=True), \
+                 patch.dict('sys.modules', {'isaacsim': SimpleNamespace(
+                     SimulationApp=Mock(side_effect=RuntimeError('startup failed')))}):
+                with self.assertRaisesRegex(RuntimeError, 'startup failed'):
+                    simulation_app()
+                with self.assertRaises(BlockingIOError):
+                    os.read(reader, 1)
+        finally:
+            os.close(reader)
+            os.close(writer)
+
+    def test_ordinary_start_preserves_settings_and_viewer_experience(self):
+        import os
+        from roboodyssey.scenes.isaac_backend import simulation_app
+        constructor = Mock()
+        with patch.dict(os.environ, {}, clear=True), \
+             patch.dict('sys.modules', {'isaacsim': SimpleNamespace(SimulationApp=constructor)}):
+            simulation_app({'headless': False}, experience='/apps/full.kit')
+            constructor.assert_called_once_with({'headless': False}, experience='/apps/full.kit')
+            constructor.reset_mock()
+            simulation_app({'headless': True})
+            constructor.assert_called_once_with({'headless': True})
+
+
 if __name__ == '__main__':
     unittest.main()

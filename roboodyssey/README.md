@@ -19,3 +19,6 @@ Builder／DataSynth 使用 `archives/scenes/*.tar` 和 `archives/sequences/*.tar
 序列归档自动绑定共享场景归档，临时展开随读取生命周期清理；归档和审查索引由 `artifacts/archive.py` 提供。Benchmark 输出契约保持原样。
 
 具体资源格式和 Python 示例见 [独立输入指南](../docs/SCENE_SESSION.md)，完整调用链见 [架构说明](../docs/ARCHITECTURE.md)。
+
+新参考导航使用带来源和初始几何的 PhysX 逐物体占用；准备和运行时共用采样与读取规则。
+证据缺失或失效时明确拒绝建图，详见 [参考占用契约](../docs/PUBLIC_API.md#physx-reference-occupancy)。

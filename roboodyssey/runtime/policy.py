@@ -3,7 +3,7 @@
 This adapter is opt-in and never used for a public subprocess model. A policy
 is trusted Python code; context is private audit information, not model input.
 """
-from .wall_clock import DEFAULT_MAX_STEPS, DEFAULT_WALL_CLOCK
+from .wall_clock import DEFAULT_MAX_STEPS, DEFAULT_WALL_CLOCK, WallClock
 
 from copy import deepcopy
 from pathlib import Path
@@ -66,7 +66,8 @@ def make_isaac_env_factory(dataset, app, config=None):
 
 
 def run_sequence(sequence, policy, output, *, env_factory, scene=None,
-                 max_steps=DEFAULT_MAX_STEPS, capture=True, observation_clock=None, write_reports=True, video_options=None):
+                 max_steps=DEFAULT_MAX_STEPS, capture=True, observation_clock=None, write_reports=True, video_options=None,
+                 wall_clock=None):
     """Run one whole sequence; write standard benchmark records plus raw frames.
 
     env_factory(scene_id, canonical_state, first_session_id) returns an
@@ -82,12 +83,16 @@ def run_sequence(sequence, policy, output, *, env_factory, scene=None,
     agent = InProcessPolicyAgent(policy)
     dataset = BenchmarkDataset(sequence, scene=scene)
     root = Path(output).resolve()
+    options = dict(wall_clock or {})
+    if set(options) - DEFAULT_WALL_CLOCK.keys():
+        raise ValueError('unknown wall-clock option')
+    clock = WallClock(root, **options)
     root.mkdir(parents=True, exist_ok=False)
     initialize_run(root, dataset)
     from ..evaluation.task_metrics import METRIC_POLICY
     from .observations import OBSERVATION_POLICY
     config = {'schema_version': 1, 'official': False,
-        'execution_profile': agent.permission_profile, 'max_steps': max_steps, 'wall_clock_seconds': dict(DEFAULT_WALL_CLOCK),
+        'execution_profile': agent.permission_profile, 'max_steps': max_steps, 'wall_clock_seconds': dict(clock.options),
         'capture_original_observations': bool(capture), 'sequence_identity': dataset.sequence_identity(),
         'dataset_manifest_sha256': sha256_file(dataset.root/'dataset_manifest.json'),
         'metric_policy': deepcopy(METRIC_POLICY), 'observation_policy': deepcopy(OBSERVATION_POLICY),
@@ -134,11 +139,14 @@ def run_sequence(sequence, policy, output, *, env_factory, scene=None,
         return env
     runner = SessionRunner(root, agent, max_steps=max_steps, observation_clock=observation_clock,
                            observation_archive=ObservationArchive(root/'observations') if capture else None,
-                           write_reports=write_reports, video_options=video_options)
+                           write_reports=write_reports, video_options=video_options, wall_clock=clock)
     update_status(root, phase='running', execution='running')
     try:
         scene_id = dataset.manifest['scene_id']
-        runner.run_scene(scene_id, dataset.sessions(scene_id), dataset.canonical_state(scene_id), recorded_factory)
+        sessions = dataset.sessions(scene_id)
+        with clock:
+            clock.start_scene(scene_id, sessions)
+            runner.run_scene(scene_id, sessions, dataset.canonical_state(scene_id), recorded_factory)
         summary = write_summary(dataset, root)
         update_status(root, phase='completed' if summary['evaluation_valid'] else 'failed',
                       execution='completed', summary='completed', cleanup='completed')
