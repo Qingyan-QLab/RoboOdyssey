@@ -179,3 +179,39 @@ Stretch3 合成场景 5/5 任务成功、46 帧、1 个完整 sequence 训练样
 
 当前成功规则为 `contextual_v3_obstacle_aware_v2`，导航参考为 `grid_distance_v2_obstacle_aware_arrival`，
 指标为 `progress_path_v4`。历史运行若因旧规则提前停止或跳过任务，必须重新执行才能产生新规则成绩。
+
+## In-process policy time limits
+
+`runtime.policy.run_sequence(..., wall_clock={...})` accepts `task_timeout`,
+`session_overhead` and `scene_overhead` in seconds. Omitted fields retain
+`DEFAULT_WALL_CLOCK`; unknown fields and nonpositive/nonfinite limits are rejected.
+The existing process watchdog enforces these limits, including blocked policy or
+sensor calls. `run_config.json.wall_clock_seconds` records the effective values.
+This API does not change the official runner's defaults or scoring rules.
+
+Isaac startup entries share `roboodyssey.scenes.isaac_backend.simulation_app`. When a launcher supplies `BUILDER_ISAAC_*` settings, it validates the experience SHA256, forwards cache arguments and thread limits, maps physical Vulkan and masked CUDA device indices, and acknowledges `SESSION_ISAAC_READY_FD` only after the actual constructor returns. Without these settings, existing SimulationApp options remain unchanged.
+
+## PhysX reference occupancy
+
+New `environment_setup.navigation_geometry` records use `physx_cell_occupancy_v1`.
+They bind full-cell PhysX overlaps to source hashes, opened-door state, grid,
+per-object `initial_geometry`, and the composed collision state. Source composition
+errors, missing cooked colliders, incomplete sampling or missing anchors reject
+the map; they never trigger a whole-object AABB fallback. Old door-only profiles
+retain the legacy path and must be regenerated to receive this repair.
+
+The shared sampler in `scenes.request_evidence` includes obstacles from just above
+floor contact (1e-6 m numerical separation) to 1.5 m. It retains thresholds and
+carpets. Ground membership uses actual authored ground collision queries and room
+labels use authored floor faces. This conservative 2-D reference does not replace
+the separate Stretch chassis, wheel-support, swept-edge or Oracle checks.
+
+Runtime reuses samples only for the same composed collision state; changed objects
+are re-sampled. Held objects do not contribute occupancy. CPU planned translations
+conservatively cover translated cells and require unchanged shape and compatible
+height coverage; otherwise fresh sampling is required. Original source profiles
+remain immutable. NPZ round trips preserve the geometry baselines.
+
+`static_base_occupancy` and `dynamic_occupancy` remain uninflated. Preparation's
+static inflation now uses the same circle-to-cell contact rule as `GridDistance`,
+including domain boundaries. The reference radius and resolution do not change.

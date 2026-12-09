@@ -35,8 +35,11 @@ class PolicyRuntimeTests(unittest.TestCase):
             write_dataset(root/'data', select_scenario(c, p), c, i)
             policy = Policy()
             summary = run_sequence(load_sequence(root/'data'), policy, root/'run',
-                                   env_factory=lambda _, state, sid: SensorEnv(state), max_steps=1)
+                                   env_factory=lambda _, state, sid: SensorEnv(state), max_steps=1,
+                                   wall_clock={'task_timeout': 7, 'session_overhead': 3, 'scene_overhead': 5})
             self.assertTrue(summary['evaluation_valid'])
+            self.assertEqual(json.loads((root/'run/run_config.json').read_text())['wall_clock_seconds'],
+                             {'task_timeout': 7, 'session_overhead': 3, 'scene_overhead': 5})
             self.assertEqual(policy.resets, 1)
             frames = [json.loads(line) for line in (root/'run/observations/frames.jsonl').read_text().splitlines()]
             self.assertTrue(frames)

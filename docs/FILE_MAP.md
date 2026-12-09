@@ -408,11 +408,11 @@ Importing this package or answers does not import restools or Isaac. | — |
 | [arrival_slices.py](../roboodyssey/scenes/arrival_slices.py) | 柜体的目标高度切片与进程内缓存。 | `CabinetSlices` |
 | [camera.py](../roboodyssey/scenes/camera.py) | 延迟加载 Isaac 的共用场景打开与持久相机采集。 | `open_scene_stage`, `create_camera`, `SceneCamera` |
 | [dataset_loader.py](../roboodyssey/scenes/dataset_loader.py) | 发布场景集合、Session 和冻结资源的统一读取。 | `canonical_state_from_metadata`, `SessionRecord`, `BenchmarkDataset` |
-| [isaac_backend.py](../roboodyssey/scenes/isaac_backend.py) | Isaac 应用启停、场景工厂、相机预热和视口接入。 | `make_env_factory`, `IsaacBackend` |
+| [isaac_backend.py](../roboodyssey/scenes/isaac_backend.py) | Isaac 应用启停、场景工厂、相机预热和视口接入。 | `simulation_app`, `make_env_factory`, `IsaacBackend` |
 | [isaac_env.py](../roboodyssey/scenes/isaac_env.py) | Isaac 场景、相机、导航/搬运、碰撞、reset 及权威世界状态。 | `EnvConfig`, `IsaacVLNEnv` |
 | [lighting.py](../roboodyssey/scenes/lighting.py) | 准备与执行共用的显式基准照明配置，记录参数并拒绝静默失败。 | `LightingConfig`, `apply_scene_lighting` |
 | [navigation_evidence.py](../roboodyssey/scenes/navigation_evidence.py) | 评测与 Oracle 共用的 PhysX 导航证据身份校验。 | `verify_navigation_evidence` |
-| [request_evidence.py](../roboodyssey/scenes/request_evidence.py) | 面向评分器的当前帧可见性与检查取证。 | `runtime_state`, `observe`, `apply_mutation` |
+| [request_evidence.py](../roboodyssey/scenes/request_evidence.py) | 面向评分器的当前帧可见性与检查取证。 | `collision_state`, `wait_navigation_cooking`, `sample_navigation_geometry`, `runtime_navigation_geometry`, `runtime_state`, `observe`, `apply_mutation` |
 | [robot_body.py](../roboodyssey/scenes/robot_body.py) | 本体选择、CPU 列表/校验、USD 配置与资产身份；高层身体位置/朝向同步。 | `robot_assets_root`, `validate_robot_selection`, `RobotSelection`, `resolve_robot`, `main`, `RobotBodyConfig`, `load_robot_profile`, `default_robot_body` 等 14 个定义 |
 
 ### roboodyssey/scenes/robot_assets
@@ -504,7 +504,7 @@ Importing this package or answers does not import restools or Isaac. | — |
 | [test_dynamic_navigation.py](../tests/test_dynamic_navigation.py) | 柜门动作分阶段导航证据、顺序目标与快照校验回归。 | `DynamicNavigationTests`, `CabinetSliceCacheTests`, `CabinetRollbackTests`, `CabinetRelationTests`, `NativeNavigationTests` |
 | [test_evaluation_metrics.py](../tests/test_evaluation_metrics.py) | 部分得分、绕路/墙体/目标顺序、reset 计费、参考哈希及新旧评分回归。 | `pose`, `truth`, `trajectory`, `nav_score`, `PathMetricTests`, `SemanticMetricTests`, `ReproducibilityTests` |
 | [test_external_sources.py](../tests/test_external_sources.py) | 目录/tar 加载、恶意归档拒绝及核心交互评分回归。 | `ExternalSourceTests` |
-| [test_navigation_arrival.py](../tests/test_navigation_arrival.py) | 隔墙、门洞、窄缝、物体接近与地点路径距离的统一到达区域回归。 | `goal`, `wall_grid`, `ObstacleAwareArrivalTests` |
+| [test_navigation_arrival.py](../tests/test_navigation_arrival.py) | 隔墙、门洞、窄缝、物体接近与地点路径距离的统一到达区域回归。 | `goal`, `wall_grid`, `ObstacleAwareArrivalTests`, `PhysxReferenceTests`, `HeldGeometrySamplingTests` |
 | [test_navigation_evidence.py](../tests/test_navigation_evidence.py) | 导航证据跨版本保存与场景、本体身份校验回归。 | `NavigationEvidenceTests` |
 | [test_observations.py](../tests/test_observations.py) | 固定时钟、慢 Agent 持续收帧、阻塞接收/渲染失败和 JSONL 通信 CPU 回归。 | `ManualTime`, `ObservationTests` |
 | [test_planned_projection.py](../tests/test_planned_projection.py) | 预计语义修补、历史边界、来源拒混与失败原子性回归。 | `PlannedProjectionTests` |
@@ -516,7 +516,7 @@ Importing this package or answers does not import restools or Isaac. | — |
 | [test_reference_oracles.py](../tests/test_reference_oracles.py) | 可选 restools 参考算法迁入回归，缺 extra 时明确跳过。 | `snapshot`, `candidates`, `NavigationTests`, `TaskReferenceTests`, `AnswerTests` |
 | [test_robot_body.py](../tests/test_robot_body.py) | 默认 Stretch3、官方身份、场景半径匹配、多本体选择、资产完整性和相机/身体分离回归。 | `RobotBodyTests` |
 | [test_runtime_v5.py](../tests/test_runtime_v5.py) | 请求追踪、录像、Isaac 后端与预检之外的运行回归。 | `RecordingTests`, `CapturingEnv`, `V5TraceTests`, `IsaacBackendTests`, `PreflightTests` |
-| [test_scene_camera.py](../tests/test_scene_camera.py) | 共享相机矩形视野比例与资源关闭回归。 | `SceneCameraTests` |
+| [test_scene_camera.py](../tests/test_scene_camera.py) | 共享相机矩形视野比例与资源关闭回归。 | `SceneCameraTests`, `SimulationAppLaunchTests` |
 | [test_scene_sequences.py](../tests/test_scene_sequences.py) | 场景多序列选择、隔离进程及集合汇总回归。 | `ResetAgent`, `SequenceIntegrationTests` |
 | [test_task_diagnostics.py](../tests/test_task_diagnostics.py) | 正式分、目标顺序、导航距离、路径及 reset 诊断回归。 | `pose`, `truth_at`, `action`, `outcome`, `navigation_diagnostics`, `NavigationDiagnosticsTests`, `TaskScoreReportTests` |
 | [test_transfer_metrics.py](../tests/test_transfer_metrics.py) | 搬运连续进展、抓放范围/偏移、错误放置、绕路/reset、参考保存和证据完整性回归。 | `pose`, `object_at`, `fixture`, `change`, `run_cost`, `TransferCostTests` |

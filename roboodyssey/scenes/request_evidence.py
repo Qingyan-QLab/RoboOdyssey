@@ -3,6 +3,223 @@ from copy import deepcopy
 import time
 
 
+NAVIGATION_GEOMETRY_VERSION = 'physx_cell_occupancy_v2'
+
+
+def collision_state(stage, roots, excluded_paths=()):
+    """Identity of the composed source collisions, including articulated parts."""
+    from pxr import Usd, UsdGeom, UsdPhysics
+    from ..artifacts.layout import json_digest
+    values = []
+    for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
+        path = str(prim.GetPath())
+        if not any(path == root or path.startswith(root + '/') for root in roots):
+            continue
+        if any(path == root or path.startswith(root + '/') for root in excluded_paths):
+            continue
+        if prim.HasAPI(UsdPhysics.CollisionAPI):
+            matrix = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+            values.append([path, bool(UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get()),
+                           [[round(float(v), 10) for v in row] for row in matrix],
+                           {name: str(prim.GetAttribute(name).Get()) for name in (
+                               'points', 'faceVertexCounts', 'faceVertexIndices', 'physics:approximation',
+                               'size', 'radius', 'height', 'axis') if prim.GetAttribute(name)}])
+    if not values:
+        raise ValueError('source stage has no collision shapes')
+    return json_digest(values)
+
+
+def wait_navigation_cooking(timeout_s=300.):
+    """Require two stable completed snapshots; zero pending once is insufficient."""
+    import omni.kit.app
+    from omni.physx import get_physx_cooking_interface
+    cooking, previous, stable = get_physx_cooking_interface(), None, 0
+    if not hasattr(cooking, 'get_cooking_statistics'):
+        from omni.physx.scripts.ifaces import get_physx_cooking_private_interface
+        cooking = get_physx_cooking_private_interface()
+    deadline = time.monotonic()+timeout_s
+    while stable < 2:
+        if time.monotonic() > deadline:
+            raise TimeoutError('PhysX reference collision cooking did not finish')
+        omni.kit.app.get_app().update()
+        stats = cooking.get_cooking_statistics()
+        current = (stats.total_scheduled_tasks, stats.total_finished_tasks)
+        stable = stable+1 if current == previous and current[0] == current[1] else 0
+        previous = current
+
+
+def sample_navigation_geometry(stage, objects, rooms, grid, *, inputs, door_state_sha256,
+                               query=None, timeout_s=300., max_queries=100000, excluded_paths=()):
+    """Sample cooked PhysX shapes, preserving ownership and baseline geometry.
+
+    Full-cell columns retain mesh, convex, SDF and primitive cooking semantics.
+    This is a conservative 2-D reference, not a chassis support/route verdict.
+    Low thresholds/carpet are obstacles; no five-centimetre clearance is used.
+    The caller owns a fully attached and synchronised PhysX scene.
+    """
+    import carb
+    from pxr import Usd, UsdGeom, UsdPhysics
+    if query is None:
+        from omni.physx import get_physx_scene_query_interface
+        query = get_physx_scene_query_interface()
+    if abs(UsdGeom.GetStageMetersPerUnit(stage)-1.) > 1e-6 or UsdGeom.GetStageUpAxis(stage) != 'Z':
+        raise ValueError('PhysX reference navigation requires metres and Z-up')
+    errors = [str(error) for error in stage.GetCompositionErrors()]
+    if errors:
+        raise ValueError('incomplete source USD composition: ' + '; '.join(errors))
+    floors = {float(room.get('floor_height', 0.)) for room in rooms if room.get('navigable', True)}
+    if len(floors) != 1:
+        raise ValueError('PhysX reference grid requires one floor height')
+    floor = next(iter(floors))
+    ground_paths = {room.get('floor_geometry_source') for room in rooms}
+    if None in ground_paths or not all(stage.GetPrimAtPath(path) for path in ground_paths):
+        raise ValueError('PhysX reference needs authored floor geometry paths')
+    roots = sorted([(obj['prim_path'], obj) for obj in objects], key=lambda row: len(row[0]), reverse=True)
+    source_roots = sorted({path.split('/')[1] for path, _ in roots})
+    source_roots = ['/' + path for path in source_roots]
+    identity = collision_state(stage, source_roots, excluded_paths)
+    bbox = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ['default', 'render', 'proxy'])
+    records = {}
+    for path, obj in roots:
+        world = _world_range(bbox, stage.GetPrimAtPath(path), {p for p, _ in roots if p != path})
+        if world.IsEmpty():
+            measured = deepcopy(obj['geometry']['world_aabb'])
+        else:
+            measured = {'min': list(world.GetMin()), 'max': list(world.GetMax())}
+        records[obj['object_id']] = {
+            'initial_geometry': {'world_aabb': measured},
+            'reference_geometry': deepcopy(obj['geometry']), 'static': [], 'dynamic': [],
+            'whole_height_sampled': measured['min'][2] >= floor-1e-6 and measured['max'][2] <= floor+1.5}
+    origin, resolution = grid['origin_xy'], float(grid['resolution'])
+    height, width = len(grid['room_labels']), len(grid['room_labels'][0])
+    static, ground, hits_seen = [], [], set()
+    structural_supports = set()
+    start, count = time.monotonic(), 0
+    def budget():
+        nonlocal count
+        count += 1
+        if count > max_queries or time.monotonic()-start > timeout_s:
+            raise TimeoutError('PhysX reference sampling budget exceeded; no complete map')
+    def under(path, root):
+        return path == root or path.startswith(root + '/')
+    # A parser/cooking failure must not silently remove a source collider.
+    # Verify each relevant authored collider can be found in its own envelope.
+    for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
+        path = str(prim.GetPath())
+        if (not any(under(path, root) for root in source_roots)
+                or any(under(path, root) for root in excluded_paths)
+                or not prim.HasAPI(UsdPhysics.CollisionAPI)
+                or not UsdPhysics.CollisionAPI(prim).GetCollisionEnabledAttr().Get()):
+            continue
+        # Some authored thresholds share a triangle mesh with the walls. A
+        # coplanar upward face can support the robot regardless of its name;
+        # tracked objects and rigid bodies must not become structural ground.
+        ancestor = prim
+        rigid = False
+        while ancestor and not ancestor.IsPseudoRoot():
+            rigid |= ancestor.HasAPI(UsdPhysics.RigidBodyAPI)
+            ancestor = ancestor.GetParent()
+        if not rigid and not any(under(path, root) for root, _ in roots):
+            structural_supports.add(path)
+        box = bbox.ComputeWorldBound(prim).ComputeAlignedRange()
+        if box.IsEmpty():
+            raise ValueError('enabled collider has no bounds: ' + path)
+        low, high = box.GetMin(), box.GetMax()
+        if high[2] < floor-1e-4 or low[2] > floor+1.5:
+            continue
+        found = False
+        def verify_hit(hit):
+            nonlocal found
+            found |= str(hit.collision) == path
+            return True
+        budget()
+        query.overlap_box(carb.Float3(*[(high[i]-low[i])/2+1e-4 for i in range(3)]),
+            carb.Float3(*[(high[i]+low[i])/2 for i in range(3)]), carb.Float4(0,0,0,1), verify_hit, False)
+        if not found:
+            raise RuntimeError('enabled collider missing from cooked PhysX scene: ' + path)
+    for y in range(height):
+        for x in range(width):
+            wx, wy = origin[0]+(x+.5)*resolution, origin[1]+(y+.5)*resolution
+            supported = False
+            def floor_hit(hit):
+                nonlocal supported
+                path = str(hit.collision)
+                if ((any(under(path, root) for root in ground_paths)
+                         or path in structural_supports)
+                        and float(hit.normal[2]) >= .99
+                        and abs(float(hit.position[2])-floor) <= 1e-4):
+                    supported = True
+                return True
+            budget()
+            query.raycast_all(carb.Float3(wx, wy, floor+.15), carb.Float3(0, 0, -1), .3, floor_hit)
+            if supported:
+                ground.append([x, y])
+            hits = set()
+            def collect(hit):
+                path = str(hit.collision)
+                if (any(under(path, root) for root in source_roots)
+                        and not any(under(path, root) for root in excluded_paths)
+                        and not any(under(path, root) for root in ground_paths)):
+                    hits.add((path, str(hit.rigid_body)))
+                return True
+            budget()
+            query.overlap_box(carb.Float3(resolution/2, resolution/2, (1.5-1e-6)/2),
+                carb.Float3(wx, wy, floor+(1.5+1e-6)/2), carb.Float4(0, 0, 0, 1), collect, False)
+            for path, body in sorted(hits):
+                hits_seen.add(path)
+                owner = next((obj for root, obj in roots if under(path, root)), None)
+                if owner is None:
+                    static.append([x, y])
+                    continue
+                moving = any(b.get('prim_path') == body and b.get('enabled') and not b.get('kinematic')
+                             for b in owner.get('physics', {}).get('rigid_bodies', []))
+                layer = 'dynamic' if moving and owner.get('category') != 'door' else 'static'
+                records[owner['object_id']][layer].append([x, y])
+    if not ground or not hits_seen:
+        raise RuntimeError('PhysX scene query returned no ground or obstacles; cannot certify readiness')
+    if collision_state(stage, source_roots, excluded_paths) != identity:
+        raise RuntimeError('source collisions changed while sampling')
+    for record in records.values():
+        for key in ('static', 'dynamic'):
+            record[key] = [list(cell) for cell in sorted(set(map(tuple, record[key])))]
+    return {'version': NAVIGATION_GEOMETRY_VERSION, 'inputs': deepcopy(inputs),
+            'door_state_sha256': door_state_sha256, 'resolution': resolution,
+            'origin_xy': list(origin), 'width': width, 'height': height, 'floor_height': floor,
+            'column_z_m': [floor+1e-6, floor+1.5], 'source_roots': source_roots,
+            'collision_state_sha256': identity, 'ground_cells': ground,
+            'static_cells': [list(cell) for cell in sorted(set(map(tuple, static)))],
+            'objects': records, 'collision_paths': sorted(hits_seen), 'queries': count,
+            'elapsed_s': time.monotonic()-start, 'complete': True}
+
+
+def runtime_navigation_geometry(env, objects):
+    """Re-measure changed collisions; never fall back to an object's envelope."""
+    setup = getattr(env, '_environment_setup', None) or {}
+    source = setup.get('navigation_geometry')
+    if source is None:
+        return
+    from ..contracts.doors import profile_digest
+    ignored = [obj['prim_path'] for obj in objects.values() if obj.get('held')]
+    key = collision_state(env.stage, source['source_roots'], ignored)
+    cached = getattr(env, '_reference_geometry_cache', None)
+    if key == source['collision_state_sha256']:
+        cached = source
+    if cached is None or cached['collision_state_sha256'] != key:
+        from omni.physx import get_physx_simulation_interface
+        get_physx_simulation_interface().flush_changes()
+        wait_navigation_cooking()
+        cached = sample_navigation_geometry(env.stage, list(objects.values()), env._metadata['rooms'],
+            env._navigation, inputs=setup['inputs'], door_state_sha256=profile_digest(
+                {k: v for k, v in setup.items() if k != 'navigation_geometry'}), excluded_paths=ignored)
+        env._reference_geometry_cache = cached
+    if any(cached[name] != source[name] for name in ('ground_cells', 'static_cells')):
+        raise RuntimeError('untracked structural geometry changed; prepare a new reference map')
+    for oid, obj in objects.items():
+        obj['geometry']['navigation'] = deepcopy(cached['objects'][oid])
+        obj['geometry']['navigation']['reference_geometry'] = {
+            'world_aabb': deepcopy(obj['geometry']['world_aabb'])}
+
+
 def _independent_bounds(env):
     """Separate tracked movable children from their parent asset's geometry."""
     by_path = {path: oid for oid, path in env._prim_paths.items()}
@@ -62,6 +279,7 @@ def runtime_state(env):
             measured = env._room_at(env.get_agent_pose()['position'])
         if measured is not None:
             obj['room_id'] = measured
+    runtime_navigation_geometry(env, result['objects'])
     result['robot_pose']=env.get_agent_pose()
     result['floor_heights']={r['room_id']:r.get('floor_height',env._floor_height) for r in env._metadata['rooms']}
     return result

@@ -43,21 +43,66 @@ def _clear_aabb(grid: list[list[int]], bounds: tuple[list[float], list[float]], 
         for x in range(x0, x1 + 1):
             grid[y][x] = 0
 
-def _inflate_occupancy(grid: list[list[int]], cells: int) -> list[list[int]]:
-    if cells <= 0:
-        return [list(row) for row in grid]
-    height, width = len(grid), len(grid[0])
-    result = [list(row) for row in grid]
-    for y, row in enumerate(grid):
-        for x, occupied in enumerate(row):
-            if not occupied:
-                continue
-            for dy in range(-cells, cells + 1):
-                for dx in range(-cells, cells + 1):
-                    nx, ny = x + dx, y + dy
-                    if 0 <= nx < width and 0 <= ny < height:
-                        result[ny][nx] = 1
-    return result
+def _inflate_occupancy(grid: list[list[int]], radius: float, resolution: float) -> list[list[int]]:
+    from ..evaluation.navigation import GridDistance
+    return GridDistance(grid, [0., 0.], resolution, radius).blocked.astype(int).tolist()
+
+
+def _physx_occupancy(source, setup, objects, origin, resolution, width, height, excluded):
+    """Read complete source-bound samples; missing anchors never imply AABB fallback."""
+    from ..scenes.request_evidence import NAVIGATION_GEOMETRY_VERSION
+    from .doors import profile_digest
+    if (source.get('version') != NAVIGATION_GEOMETRY_VERSION or source.get('complete') is not True
+            or not source.get('inputs') or source['inputs'] != setup.get('inputs')
+            or source.get('door_state_sha256') != profile_digest(
+                {k: v for k, v in setup.items() if k != 'navigation_geometry'})
+            or source.get('width') != width or source.get('height') != height
+            or not math.isclose(float(source.get('resolution', 0)), resolution, rel_tol=0, abs_tol=1e-9)
+            or len(source.get('origin_xy', [])) != 2
+            or any(abs(a-b) > 1e-9 for a, b in zip(source['origin_xy'], origin))):
+        raise ValueError('incomplete or inconsistent PhysX navigation evidence; rebuild the reference')
+    static = [[1] * width for _ in range(height)]
+    dynamic = [[0] * width for _ in range(height)]
+    def mark(grid, cells, value=1, offset=(0., 0.)):
+        for cell in cells:
+            if (len(cell) != 2 or any(type(v) is not int for v in cell)
+                    or not (0 <= cell[0] < width and 0 <= cell[1] < height)):
+                raise ValueError('invalid PhysX navigation cell')
+            # A translated full-cell sample is a conservative cover. Integer
+            # shifts stay exact; fractional shifts cover both touched cells.
+            lo = [math.floor(cell[i]+offset[i]/resolution+1e-10) for i in (0, 1)]
+            hi = [math.ceil(cell[i]+offset[i]/resolution-1e-10) for i in (0, 1)]
+            if lo[0] < 0 or lo[1] < 0 or hi[0] >= width or hi[1] >= height:
+                raise ValueError('moved collision samples leave the reference domain')
+            for y in range(lo[1], hi[1]+1):
+                for x in range(lo[0], hi[0]+1):
+                    grid[y][x] = value
+    mark(static, source['ground_cells'], 0)
+    mark(static, source['static_cells'])
+    for obj in objects:
+        oid = obj['object_id']
+        record = obj.get('geometry', {}).get('navigation', source['objects'].get(oid))
+        if not record or not record.get('initial_geometry', {}).get('world_aabb'):
+            raise ValueError('PhysX navigation missing initial_geometry: ' + oid)
+        if obj.get('held') or oid in excluded:
+            continue
+        original = _aabb({'geometry': record.get('reference_geometry', {})})
+        current = _aabb(obj)
+        if original is None or current is None:
+            raise ValueError('PhysX navigation missing geometry anchor: ' + oid)
+        if any(not math.isfinite(v) for bounds in (original, current) for row in bounds for v in row):
+            raise ValueError('nonfinite PhysX navigation anchor: ' + oid)
+        if any(abs((current[1][i]-current[0][i])-(original[1][i]-original[0][i])) > 1e-5 for i in range(3)):
+            raise ValueError('changed shape requires fresh PhysX samples: ' + oid)
+        offset = [(current[0][i]+current[1][i]-original[0][i]-original[1][i])/2 for i in range(3)]
+        if abs(offset[2]) > 1e-5:
+            floor = source['floor_height']
+            if not (record.get('whole_height_sampled') and current[0][2] >= floor-1e-6
+                    and current[1][2] <= floor+1.5):
+                raise ValueError('changed height requires fresh PhysX samples: ' + oid)
+        mark(static, record['static'], offset=offset)
+        mark(dynamic, record['dynamic'], offset=offset)
+    return static, dynamic
 
 def derive_navigation(rooms: list[dict], objects: list[dict], *, resolution: float = .05,
                       robot_radius: float | None = None, environment_setup: dict | None = None,
@@ -67,7 +112,7 @@ def derive_navigation(rooms: list[dict], objects: list[dict], *, resolution: flo
         from ..scenes.robot_body import default_robot_identity
         profile = default_robot_identity()
         robot_radius = profile['robot_radius_m']
-    if resolution <= 0 or robot_radius < 0:
+    if not all(math.isfinite(v) for v in (resolution, robot_radius)) or resolution <= 0 or robot_radius < 0:
         raise ValueError('navigation dimensions must be positive')
     points = [point for room in rooms for point in room.get("boundary_polygon", [])]
     if not points:
@@ -83,10 +128,10 @@ def derive_navigation(rooms: list[dict], objects: list[dict], *, resolution: flo
             wx = origin[0] + (x + .5) * resolution
             wy = origin[1] + (y + .5) * resolution
             for index, room in enumerate(rooms, 1):
-                if room.get("navigable", True) and _point_in_polygon(wx, wy, room.get("boundary_polygon", [])):
+                surfaces = room.get('floor_surface_polygons') or [room.get('boundary_polygon', [])]
+                if room.get("navigable", True) and any(_point_in_polygon(wx, wy, face) for face in surfaces):
                     labels[y][x] = index
                     break
-    inflate = max(0, int(math.ceil(robot_radius / resolution)))
     # Keep the uninflated grid as the authoritative geometric occupancy.  The
     # inflated copy is still useful to the offline planner, but the runtime
     # collision checker must apply the circular agent footprint exactly once.
@@ -94,6 +139,7 @@ def derive_navigation(rooms: list[dict], objects: list[dict], *, resolution: flo
     static = static_base
     dynamic = [[0] * width for _ in range(height)]
     open_doors = {d['object_id']: d for d in (environment_setup or {}).get('doors', [])}
+    source = (environment_setup or {}).get('navigation_geometry')
     if environment_setup:
         from .doors import POLICY
         if environment_setup.get('policy') != POLICY:
@@ -103,10 +149,13 @@ def derive_navigation(rooms: list[dict], objects: list[dict], *, resolution: flo
             raise ValueError('open-door geometry must match all doors in navigation')
         # First open just the authored portals in the room-polygon wall mask.
         # All frame parts, open leaves and other obstacles are then added back.
-        for door in open_doors.values():
+        for door in ([] if source is not None else open_doors.values()):
             portal = door['portal_aabb']
             _clear_aabb(static_base, (portal['min'], portal['max']), origin, resolution)
-    for obj in objects:
+    if source is not None:
+        static_base, dynamic = _physx_occupancy(source, environment_setup, objects,
+            origin, resolution, width, height, excluded_object_ids)
+    for obj in ([] if source is not None else objects):
         category = str(obj.get("category", "")).lower()
         if obj['object_id'] in open_doors:
             if obj['object_id'] in excluded_object_ids:
@@ -131,9 +180,9 @@ def derive_navigation(rooms: list[dict], objects: list[dict], *, resolution: flo
                 # outside-room cells.  Reserve the panel footprint as the
                 # doorway; the closed panel remains the dynamic blocker.
                 _clear_aabb(static_base, bounds, origin, resolution)
-    static = _inflate_occupancy(static_base, inflate)
-    return {"format_version": 1, "method": "room_polygon_aabb_grid", "scene_id": None,
-            "resolution": resolution, "origin_xy": origin, "floor_height": 0.0,
+    static = _inflate_occupancy(static_base, robot_radius, resolution)
+    return {"format_version": 1, "method": "physx_cell_circle_grid" if source is not None else "room_polygon_aabb_grid", "scene_id": None,
+            "resolution": resolution, "origin_xy": origin, "floor_height": source['floor_height'] if source is not None else 0.0,
             "robot_radius": robot_radius, "connectivity": 8,
             "static_occupancy": static, "static_base_occupancy": static_base,
             "dynamic_occupancy": dynamic,

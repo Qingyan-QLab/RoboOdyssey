@@ -5,11 +5,69 @@ from contextlib import suppress
 from copy import deepcopy
 from functools import partial
 from inspect import signature
+import hashlib
+import json
 import os
 from pathlib import Path
 
 from .dataset_loader import BenchmarkDataset
 from ..viewer.viewport import _bind_viewport_camera, _place_viewport_window, _sync_viewer
+
+
+def simulation_app(config=None, *, experience=None):
+    """Start Kit using the launcher's app, cache and device contract when set.
+
+    Imports stay lazy so CPU callers can validate inputs without loading Isaac.
+    The ready pipe acknowledges the real constructor, never an elapsed timer.
+    """
+    settings = dict(config or {})
+    threads = os.environ.get("BUILDER_ISAAC_CPU_THREADS")
+    if threads is not None:
+        if int(threads) < 1:
+            raise ValueError("BUILDER_ISAAC_CPU_THREADS must be positive")
+        settings["limit_cpu_threads"] = int(threads)
+    extra = json.loads(os.environ.get("BUILDER_ISAAC_EXTRA_ARGS", "[]"))
+    if not isinstance(extra, list) or any(not isinstance(value, str) for value in extra):
+        raise ValueError("BUILDER_ISAAC_EXTRA_ARGS must be a JSON string array")
+    if extra:
+        settings["extra_args"] = [*settings.get("extra_args", []), *extra]
+    selected = os.environ.get("BUILDER_PHYSICAL_GPU")
+    if selected is not None:
+        gpu = int(selected)
+        if gpu < 0:
+            raise ValueError("BUILDER_PHYSICAL_GPU must be nonnegative")
+        # Vulkan uses the host index; a single-device CUDA mask uses local 0.
+        physics = 0 if os.environ.get("CUDA_VISIBLE_DEVICES") == selected else gpu
+        settings.update(active_gpu=gpu, physics_gpu=physics, multi_gpu=False)
+    supplied = os.environ.get("BUILDER_ISAAC_EXPERIENCE")
+    digest = os.environ.get("BUILDER_ISAAC_EXPERIENCE_SHA256")
+    if supplied or digest or os.environ.get("SESSION_RUNTIME_PROVIDER") == "cpfs":
+        if not supplied or not digest:
+            raise ValueError("launcher experience path and SHA256 are required together")
+        path = Path(supplied)
+        if not path.is_absolute() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError("launcher experience identity mismatch")
+        experience = str(path)
+    ready = os.environ.get("SESSION_ISAAC_READY_FD")
+    fd = None if ready is None else int(ready)
+    if fd is not None:
+        if fd < 3:
+            raise ValueError("Isaac ready descriptor must be dedicated")
+        os.fstat(fd)
+    from isaacsim import SimulationApp
+
+    app = SimulationApp(settings, **({"experience": str(experience)} if experience is not None else {}))
+    if fd is not None:
+        os.environ.pop("SESSION_ISAAC_READY_FD", None)
+        try:
+            os.write(fd, b"R")
+        except BaseException:
+            with suppress(Exception):
+                app.close()
+            raise
+        finally:
+            os.close(fd)
+    return app
 
 
 def make_env_factory(
@@ -126,17 +184,15 @@ class IsaacBackend:
     """Own Kit and its optional viewer for one evaluation run."""
 
     def __init__(self, *, viewer: bool, gpu: int | None):
-        from isaacsim import SimulationApp
-
         self.options = {"headless": not viewer}
         if gpu is not None:
             self.options.update(active_gpu=gpu, physics_gpu=gpu, multi_gpu=False)
         apps_dir = os.environ.get("EXP_PATH")
         experience = Path(apps_dir) / "isaacsim.exp.full.kit" if viewer and apps_dir else None
         if experience is not None and experience.is_file():
-            self.app = SimulationApp(self.options, experience=str(experience))
+            self.app = simulation_app(self.options, experience=str(experience))
         else:
-            self.app = SimulationApp(self.options)
+            self.app = simulation_app(self.options)
         self.viewer = viewer
         self.overview = {}
         self.overlay = None
