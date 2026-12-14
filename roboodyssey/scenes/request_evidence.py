@@ -6,6 +6,24 @@ import time
 NAVIGATION_GEOMETRY_VERSION = 'physx_cell_occupancy_v2'
 
 
+def _cooking_interface(physx):
+    """Return cooking statistics across Isaac PhysX namespace changes."""
+    cooking = physx.get_physx_cooking_interface()
+    if hasattr(cooking, 'get_cooking_statistics'):
+        return cooking
+    private = getattr(physx, 'get_physx_cooking_private_interface', None)
+    if private is None:  # Isaac releases before the private interface moved.
+        from omni.physx.scripts.ifaces import get_physx_cooking_private_interface
+        private = get_physx_cooking_private_interface
+    return private()
+
+
+def _composition_errors(stage):
+    """Read composition diagnostics when exposed by this OpenUSD build."""
+    getter = getattr(stage, 'GetCompositionErrors', None)
+    return tuple(getter()) if getter is not None else ()
+
+
 def collision_state(stage, roots, excluded_paths=()):
     """Identity of the composed source collisions, including articulated parts."""
     from pxr import Usd, UsdGeom, UsdPhysics
@@ -32,11 +50,8 @@ def collision_state(stage, roots, excluded_paths=()):
 def wait_navigation_cooking(timeout_s=300.):
     """Require two stable completed snapshots; zero pending once is insufficient."""
     import omni.kit.app
-    from omni.physx import get_physx_cooking_interface
-    cooking, previous, stable = get_physx_cooking_interface(), None, 0
-    if not hasattr(cooking, 'get_cooking_statistics'):
-        from omni.physx.scripts.ifaces import get_physx_cooking_private_interface
-        cooking = get_physx_cooking_private_interface()
+    import omni.physx as physx
+    cooking, previous, stable = _cooking_interface(physx), None, 0
     deadline = time.monotonic()+timeout_s
     while stable < 2:
         if time.monotonic() > deadline:
@@ -64,7 +79,7 @@ def sample_navigation_geometry(stage, objects, rooms, grid, *, inputs, door_stat
         query = get_physx_scene_query_interface()
     if abs(UsdGeom.GetStageMetersPerUnit(stage)-1.) > 1e-6 or UsdGeom.GetStageUpAxis(stage) != 'Z':
         raise ValueError('PhysX reference navigation requires metres and Z-up')
-    errors = [str(error) for error in stage.GetCompositionErrors()]
+    errors = [str(error) for error in _composition_errors(stage)]
     if errors:
         raise ValueError('incomplete source USD composition: ' + '; '.join(errors))
     floors = {float(room.get('floor_height', 0.)) for room in rooms if room.get('navigable', True)}
@@ -271,14 +286,11 @@ def runtime_state(env):
         obj['object_id']=oid
         obj['held']=env._held_object==oid
         obj['interaction_position'] = pivot
-        center=[(a+b)/2 for a,b in zip(minimum,maximum)]
-        # Membership is based on actual geometry; fixture metadata may straddle
-        # a boundary, in which case preserve the scene's authored membership.
-        measured=env._room_at(center)
-        if measured is None and obj['held']:
-            measured = env._room_at(env.get_agent_pose()['position'])
-        if measured is not None:
-            obj['room_id'] = measured
+        # Preserve the semantic membership supplied by runtime_state(), including
+        # explicit world-state/placement updates. _room_at is only a 2-D robot
+        # navigation label: it can merge finer rooms and overlapping floors even
+        # when this object has not moved. Live bounds alone do not establish a
+        # different semantic room, so do not guess without a floor-aware mapper.
     runtime_navigation_geometry(env, result['objects'])
     result['robot_pose']=env.get_agent_pose()
     result['floor_heights']={r['room_id']:r.get('floor_height',env._floor_height) for r in env._metadata['rooms']}

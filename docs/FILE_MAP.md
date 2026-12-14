@@ -515,7 +515,7 @@ Importing this package or answers does not import restools or Isaac. | — |
 | [test_published_data.py](../tests/test_published_data.py) | 发布 tar/包装目录、缓存/篡改拒绝、任务顺序、独立导入及真实 mutation 几何回归。 | `PublishedDataTests` |
 | [test_reference_oracles.py](../tests/test_reference_oracles.py) | 可选 restools 参考算法迁入回归，缺 extra 时明确跳过。 | `snapshot`, `candidates`, `NavigationTests`, `TaskReferenceTests`, `AnswerTests` |
 | [test_robot_body.py](../tests/test_robot_body.py) | 默认 Stretch3、官方身份、场景半径匹配、多本体选择、资产完整性和相机/身体分离回归。 | `RobotBodyTests` |
-| [test_runtime_v5.py](../tests/test_runtime_v5.py) | 请求追踪、录像、Isaac 后端与预检之外的运行回归。 | `RecordingTests`, `CapturingEnv`, `V5TraceTests`, `IsaacBackendTests`, `PreflightTests` |
+| [test_runtime_v5.py](../tests/test_runtime_v5.py) | 请求追踪、录像、Isaac 后端与预检之外的运行回归。 | `RecordingTests`, `CapturingEnv`, `V5TraceTests`, `RuntimeSemanticRoomTests`, `IsaacBackendTests`, `PreflightTests` |
 | [test_scene_camera.py](../tests/test_scene_camera.py) | 共享相机矩形视野比例与资源关闭回归。 | `SceneCameraTests`, `SimulationAppLaunchTests` |
 | [test_scene_sequences.py](../tests/test_scene_sequences.py) | 场景多序列选择、隔离进程及集合汇总回归。 | `ResetAgent`, `SequenceIntegrationTests` |
 | [test_task_diagnostics.py](../tests/test_task_diagnostics.py) | 正式分、目标顺序、导航距离、路径及 reset 诊断回归。 | `pose`, `truth_at`, `action`, `outcome`, `navigation_diagnostics`, `NavigationDiagnosticsTests`, `TaskScoreReportTests` |

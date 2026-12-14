@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 from contextlib import contextmanager
+import errno
+import fcntl
 import io
 import json
 import os
@@ -161,6 +163,21 @@ def write_archive(directory, category, files, *, metadata):
             except FileExistsError:
                 if verify_archive(destination) != manifest:
                     raise ValueError('existing archive has different content')
+            except OSError as error:
+                if error.errno not in {errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP}:
+                    raise
+                # Some shared filesystems do not support hard links. Serialize
+                # publishers with one category lock, then atomically rename the
+                # already fsynced and verified staging file on the same mount.
+                # Recheck under the lock so concurrent content-addressed writes
+                # never replace an independently published archive.
+                with (root / '.publish.lock').open('a+b') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    if destination.exists():
+                        if verify_archive(destination) != manifest:
+                            raise ValueError('existing archive has different content')
+                    else:
+                        os.replace(staging, destination)
             for directory in dict.fromkeys([root, *(path.parent for path in created)]):
                 folder = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
                 try:

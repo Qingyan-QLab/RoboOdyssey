@@ -145,3 +145,17 @@ They must roll back world state as well as discard failed candidate context befo
 `IsaacVLNEnv.restore_navigation_snapshot` restores a navigation-only runtime snapshot, including
 cabinet/door geometry, occupancy, camera/robot pose and reset pose. Held objects are rejected.
 This is not a general physics checkpoint for arbitrary joint dynamics or manipulation.
+
+## Native completion metrics for mixed requests
+
+`native_body_completion_v1` covers navigation, transfer and answer goals in the
+native whole-body execution mode. Every logged movement retains the native pose
+and edge certificates. Only navigation goals participate in ordered arrival;
+transfer completion is recomputed from the existing strict success predicate:
+successful place event for the target, released object, destination room and
+floor tolerance. Answers retain their existing correctness rule. Goal scores are
+averaged; missing or inconsistent evidence remains unavailable. Transfer scores
+are binary completion, not the grid-geodesic partial-progress metric. Native
+shortest-path, step and time efficiency stay null without a verified reference.
+This extends previously unsupported native transfer/mixed metrics; it does not
+relax physical success, change legacy grid metrics or make the two comparable.

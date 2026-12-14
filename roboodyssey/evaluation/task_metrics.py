@@ -30,11 +30,9 @@ METRIC_POLICY = {
 
 def prepare_reference(env, truth, session):
     """Freeze real task-start geometry. A missing reference is explicit, not zero."""
-    if getattr(env, 'native_navigation_enabled', False) and all(g['goal_kind'] in NAVIGATION for g in truth['goals']):
+    if getattr(env, 'native_navigation_enabled', False):
         grid = NativeNavigation(truth['goals'], env.native_navigation_identity())
         return grid.save(session, truth['task_id']+'_initial'), grid
-    if getattr(env, 'native_navigation_enabled', False):
-        return {'status': 'unavailable', 'reason': 'native_mixed_or_transfer_metric_not_implemented'}, None
     transfer = any(g['goal_kind'] == 'transfer' for g in truth['goals'])
     if not transfer and not any(g['goal_kind'] in NAVIGATION for g in truth['goals']):
         return {'status': 'not_required'}, None
@@ -217,6 +215,15 @@ def evaluate_metrics(truth, before, after, poses, actions, outcome, *, reference
     if outcome.get('agent_status') == 'unsupported':
         return {**value, 'score': 0.0}
     evidence = {g['goal_id']: g for g in outcome['goal_results']}
+    if isinstance(grid, NativeNavigation):
+        try:
+            if grid.goals != truth['goals'] or len(poses) != 2*len(actions):
+                raise ValueError('native goal/trajectory mismatch')
+            grid.hits(poses, actions)  # Also certify motion for transfer/answer-only requests.
+            if poses and (poses[0] != before['robot_pose'] or poses[-1] != after['robot_pose']):
+                raise ValueError('native trajectory differs from task boundary states')
+        except (KeyError, ValueError) as exc:
+            return {**value, 'status': 'unavailable', 'reason': str(exc)}
     nav_goals = [g for g in truth['goals'] if g['goal_kind'] in NAVIGATION]
     nav = None
     if nav_goals:
@@ -258,10 +265,25 @@ def evaluate_metrics(truth, before, after, poses, actions, outcome, *, reference
                           'valid_place_and_release': item['success'] is True}
             score = None
             try:
-                if not isinstance(grid, TransferReference):
+                if isinstance(grid, NativeNavigation):
+                    # Recompute the existing strict predicate from actual state
+                    # and successful place events, not a policy's done flag.
+                    from .requests import evaluate_request
+                    actual = evaluate_request({'goals': [goal]}, after, poses,
+                                              actions, [], None)['goals'][0]['success']
+                    if actual != item['success']:
+                        raise ValueError('native transfer metric disagrees with success evidence')
+                    score = 100.*float(actual)
+                    metric = {'goal_id': goal['goal_id'], 'score': score,
+                              'distance_type': 'native_certified_motion',
+                              'path_efficiency': None,
+                              'efficiency_status': 'native_shortest_path_reference_unavailable',
+                              'completion': deepcopy(components)}
+                elif isinstance(grid, TransferReference):
+                    metric = transfer_metric(goal, grid, before, after, actions, item['success'])
+                    score = metric['score']
+                else:
                     raise ValueError(reference.get('reason', 'transfer_cost_reference_missing'))
-                metric = transfer_metric(goal, grid, before, after, actions, item['success'])
-                score = metric['score']
                 value['transfers'].append(metric)
             except (KeyError, ValueError) as exc:
                 value.update(status='unavailable', reason=str(exc))

@@ -13,6 +13,7 @@ from ..artifacts.layout import json_digest, local_path, safe_id, sha256_file
 from ..interaction.protocol import required_action_name
 
 NATIVE_METRIC_VERSION = 'native_body_completion_v1'
+NAVIGATION_GOALS = {'visit', 'establish_place', 'revisit_place'}
 
 
 class NativeNavigation(DynamicNavigation):
@@ -28,10 +29,14 @@ class NativeNavigation(DynamicNavigation):
         return None
 
     def capture(self, env):
-        sample = env.native_navigation_sample(self.goals)
+        sample = env.native_navigation_sample(self.navigation_goals)
         if sample['identity'] != self.identity:
             raise ValueError('native navigation identity changed')
         self.samples.append(deepcopy(sample))
+
+    @property
+    def navigation_goals(self):
+        return [g for g in self.goals if g['goal_kind'] in NAVIGATION_GOALS]
 
     def record_edge(self, env, event):
         self.edges.append({'event_sha256': json_digest(event),
@@ -45,23 +50,32 @@ class NativeNavigation(DynamicNavigation):
                 raise ValueError('uncertified native movement')
             for phase, key in enumerate(('before', 'after')):
                 sample = self.samples[2*i+phase]
-                if (sample['pose'] != event[key] or sample['identity'] != self.identity
-                        or sample['standing_clear'] is not True
-                        or len(sample['goals_reached']) != len(self.goals)):
-                    raise ValueError('native pose evidence mismatch')
+                mismatch = {
+                    'pose_matches': sample['pose'] == event[key],
+                    'identity_matches': sample['identity'] == self.identity,
+                    'standing_clear': sample['standing_clear'] is True,
+                    'goal_count_matches': len(sample['goals_reached']) == len(self.navigation_goals),
+                }
+                if not all(mismatch.values()):
+                    raise ValueError('native pose evidence mismatch: ' + json.dumps({
+                        'action_index': i, 'phase': key, **mismatch,
+                        'sample_pose': sample['pose'], 'event_pose': event[key]}, sort_keys=True))
             if i and event['before'] != actions[i-1]['after']:
                 raise ValueError('unlogged native trajectory discontinuity')
 
     def hits(self, poses, actions):
         self.validate(actions)
+        goals = self.navigation_goals
         hits = []
         for index, pose in enumerate(poses):
-            if index >= len(self.samples) or len(hits) == len(self.goals):
+            if index >= len(self.samples):
                 break
             sample = self.samples[index]
             if sample['pose'] != pose:
                 raise ValueError('native samples differ from scoring poses')
-            goal = self.goals[len(hits)]
+            if len(hits) == len(goals):
+                continue
+            goal = goals[len(hits)]
             requested = goal['success_criteria'].get('cabinet_action')
             if requested:
                 if index % 2 == 0 or index//2 >= len(actions):
@@ -82,13 +96,14 @@ class NativeNavigation(DynamicNavigation):
             raise ValueError('native goal/trajectory mismatch')
         hits = self.hits(poses, actions)
         walk = sum(math.dist(e['before']['position'][:2], e['after']['position'][:2]) for e in actions)
-        progress = 100*len(hits)/len(self.goals)
+        total = len(self.navigation_goals)
+        progress = 100*len(hits)/total if total else 0.
         return dict(distance_type='native_certified_motion', reference_length_m=None,
                     remaining_route_m=None, walking_length_m=walk, reset_count=0,
                     reset_cost_m=0., charged_length_m=walk, progress_score=progress,
                     path_efficiency=None, score=progress, best_score=progress,
                     best_progress_score=progress, goals_completed=len(hits),
-                    goal_hits=hits, goals_total=len(self.goals), timeline=[],
+                    goal_hits=hits, goals_total=total, timeline=[],
                     efficiency_status='native_shortest_path_reference_unavailable')
 
     def save(self, directory, task_id):

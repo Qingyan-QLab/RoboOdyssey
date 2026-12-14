@@ -263,6 +263,61 @@ class V5TraceTests(unittest.TestCase):
             self.assertEqual(log['state_changes']['objects'],[])
 
 
+class RuntimeSemanticRoomTests(unittest.TestCase):
+    def measured_state(self, *, source_room='classroom', current_room=None,
+                       source_floor=0., measured_floor=None, grid_room='primary_floor_area'):
+        from roboodyssey.scenes.request_evidence import runtime_state
+        source_box = {'min': [1., 1., source_floor], 'max': [2., 2., source_floor + 1.]}
+        source = {'object_id': 'desk', 'room_id': source_room,
+                  'geometry': {'world_aabb': source_box}}
+        current = deepcopy(source)
+        current['room_id'] = current_room or source_room
+        state = {'objects': {'desk': current}}
+        floor = source_floor if measured_floor is None else measured_floor
+        live_box = {'min': [1., 1., floor], 'max': [2., 2., floor + 1.]}
+        world = SimpleNamespace(IsEmpty=lambda: False, GetMin=lambda: live_box['min'],
+                                GetMax=lambda: live_box['max'])
+        env = SimpleNamespace(
+            runtime_state=lambda: deepcopy(state), _prim_paths={'desk': '/World/desk'},
+            _pickable=set(), _prim=lambda oid: object(), _held_object=None,
+            _initial_state={'objects': {'desk': deepcopy(source)}},
+            _get_object_world_position=lambda oid: np.array([1.5, 1.5, floor]),
+            _room_at=Mock(return_value=grid_room),
+            get_agent_pose=lambda: {'position': [0., 0., 1.5]}, _floor_height=0.,
+            _metadata={'rooms': [{'room_id': source_room, 'floor_height': source_floor},
+                                 {'room_id': grid_room, 'floor_height': 0.}]} )
+        usd = SimpleNamespace(TimeCode=SimpleNamespace(Default=lambda: 0))
+        usd_geom = SimpleNamespace(BBoxCache=lambda *args: object(),
+            Tokens=SimpleNamespace(default_='default', render='render', proxy='proxy'))
+        with patch.dict('sys.modules', {'pxr': SimpleNamespace(Usd=usd, UsdGeom=usd_geom)}), \
+             patch('roboodyssey.scenes.request_evidence._world_range', return_value=world), \
+             patch('roboodyssey.scenes.request_evidence.runtime_navigation_geometry'):
+            result = runtime_state(env)
+        env._room_at.assert_not_called()
+        self.assertEqual(state['objects']['desk']['room_id'], current['room_id'])
+        self.assertEqual(result['objects']['desk']['geometry']['world_aabb'], live_box)
+        return result['objects']['desk']
+
+    def test_stationary_object_keeps_finer_semantic_room_than_navigation_cell(self):
+        state = self.measured_state(source_room='classroom', grid_room='primary_floor_area')
+        self.assertEqual(state['room_id'], 'classroom')
+
+    def test_stationary_upper_floor_object_does_not_move_to_lower_xy_room(self):
+        state = self.measured_state(source_room='upper_gallery', source_floor=5.,
+                                    grid_room='lower_auditorium')
+        self.assertEqual(state['room_id'], 'upper_gallery')
+
+    def test_changed_bounds_without_floor_aware_membership_keep_source_room(self):
+        state = self.measured_state(source_room='upper_gallery', source_floor=5.,
+                                    measured_floor=2., grid_room='lower_auditorium')
+        self.assertEqual(state['room_id'], 'upper_gallery')
+
+    def test_explicit_world_state_room_update_is_preserved_with_live_bounds(self):
+        state = self.measured_state(source_room='upper_gallery', current_room='destination_room',
+                                    source_floor=5., measured_floor=0., grid_room='primary_floor_area')
+        self.assertEqual(state['room_id'], 'destination_room')
+
+
 class IsaacBackendTests(unittest.TestCase):
     def test_scene_configuration_failure_closes_environment(self):
         from roboodyssey.scenes.isaac_backend import make_env_factory

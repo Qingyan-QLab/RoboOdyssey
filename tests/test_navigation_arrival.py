@@ -2,6 +2,7 @@
 import math
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
@@ -176,6 +177,19 @@ class ObstacleAwareArrivalTests(unittest.TestCase):
 
 
 class PhysxReferenceTests(unittest.TestCase):
+    def test_isaac_51_private_cooking_interface_and_legacy_usd_stage(self):
+        from roboodyssey.scenes.request_evidence import _composition_errors, _cooking_interface
+        public = object()
+        private = object()
+        physx = SimpleNamespace(
+            get_physx_cooking_interface=lambda: public,
+            get_physx_cooking_private_interface=lambda: private,
+        )
+        self.assertIs(_cooking_interface(physx), private)
+        self.assertEqual(_composition_errors(SimpleNamespace()), ())
+        stage = SimpleNamespace(GetCompositionErrors=lambda: ['bad-reference'])
+        self.assertEqual(_composition_errors(stage), ('bad-reference',))
+
     def setUp(self):
         from copy import deepcopy
         from roboodyssey.contracts.raster import derive_navigation

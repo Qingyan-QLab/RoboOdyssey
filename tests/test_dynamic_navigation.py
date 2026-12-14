@@ -163,17 +163,91 @@ class NativeNavigationTests(unittest.TestCase):
             changed=deepcopy(event);changed['after']['yaw_degrees']=90
             with self.assertRaises(ValueError):loaded.hits([a,changed['after']],[changed])
         nav.samples[1]['standing_clear']=False
-        with self.assertRaises(ValueError):nav.hits([a,b],[event])
+        with self.assertRaises(ValueError) as caught:nav.hits([a,b],[event])
+        import json
+        detail=json.loads(str(caught.exception).split(': ',1)[1])
+        self.assertFalse(detail['standing_clear'])
+        self.assertTrue(detail['pose_matches'])
+        self.assertEqual(detail['phase'],'after')
+        self.assertEqual(detail['action_index'],0)
 
     def test_native_uncertified_edge_is_rejected(self):
         from roboodyssey.evaluation.native_navigation import NativeNavigation
         nav=NativeNavigation([], {})
         with self.assertRaises(ValueError):nav.validate([{'action':'move_forward'}])
 
-    def test_native_metrics_do_not_fall_back_for_transfer(self):
+    def test_native_metrics_prepare_transfer_without_grid_fallback(self):
         from types import SimpleNamespace
         from roboodyssey.evaluation.task_metrics import prepare_reference
-        env=SimpleNamespace(native_navigation_enabled=True)
-        reference,grid=prepare_reference(env,{'goals':[{'goal_kind':'transfer'}]},'.')
-        self.assertIsNone(grid)
-        self.assertEqual(reference['reason'],'native_mixed_or_transfer_metric_not_implemented')
+        from roboodyssey.evaluation.native_navigation import NativeNavigation
+        env=SimpleNamespace(native_navigation_enabled=True,
+                            native_navigation_identity=lambda: {'model':'whole_body'})
+        with tempfile.TemporaryDirectory() as directory:
+            reference,grid=prepare_reference(env,{'task_id':'task',
+                'goals':[{'goal_kind':'transfer'}]},directory)
+        self.assertIsInstance(grid, NativeNavigation)
+        self.assertEqual(reference['kind'], 'native_body_navigation_v1')
+
+    def native_transfer_case(self, *, mixed=False, placed=True, floor=.0):
+        from copy import deepcopy
+        from roboodyssey.artifacts.layout import json_digest
+        from roboodyssey.evaluation.native_navigation import NativeNavigation
+        from roboodyssey.evaluation.requests import evaluate_request
+        transfer={'goal_id':'transfer','goal_kind':'transfer','target':{'object_ids':['item']},
+                  'success_criteria':{'room_id':'destination'}}
+        goals=[transfer]
+        if mixed:
+            goals.append({'goal_id':'visit','goal_kind':'visit','target':{'object_ids':['item']},
+                          'success_criteria':{}})
+        pose={'position':[1.,1.,1.5],'yaw_degrees':0.}
+        after={'robot_pose':pose,'held_object':None,'floor_heights':{'destination':0.},
+               'objects':{'item':{'room_id':'destination','held':False,
+                   'geometry':{'world_aabb':{'min':[2.,2.,floor],'max':[2.1,2.1,floor+.1]}}}}}
+        before=deepcopy(after)
+        before['held_object']='item'
+        before['objects']['item']['held']=True
+        action={'action':'place','before':pose,'after':pose,
+                'result':{'success':placed,'object_id':'item'}}
+        grid=NativeNavigation(goals,{'model':'whole_body'})
+        grid.samples=[{'pose':pose,'identity':grid.identity,'standing_clear':True,
+                       'goals_reached':([hit] if mixed else [])} for hit in (False,True)]
+        grid.edges=[{'event_sha256':json_digest(action),'clear':True}]
+        truth={'goals':goals}
+        evaluated=evaluate_request(truth,after,[pose,pose],[action],[],None,navigation=grid)
+        outcome={'goal_results':evaluated['goals'],'success':evaluated['success']}
+        return truth,before,after,[pose,pose],[action],outcome,grid
+
+    def test_native_transfer_and_mixed_completion_replay_with_certificates(self):
+        from roboodyssey.evaluation.task_metrics import evaluate_metrics, load_reference
+        for mixed in (False,True):
+            with self.subTest(mixed=mixed), tempfile.TemporaryDirectory() as directory:
+                truth,before,after,poses,actions,outcome,grid=self.native_transfer_case(mixed=mixed)
+                reference=grid.save(directory,'task')
+                for g in (grid,load_reference(reference,directory)):
+                    score=evaluate_metrics(truth,before,after,poses,actions,outcome,
+                                           reference=reference,grid=g)
+                    self.assertEqual(score['score'],100.)
+                    self.assertEqual(score['version'],'native_body_completion_v1')
+                    self.assertIsNone(score['transfers'][0]['path_efficiency'])
+
+    def test_native_transfer_failure_and_missing_motion_evidence_cannot_pass(self):
+        from roboodyssey.evaluation.task_metrics import evaluate_metrics
+        for options in ({'placed':False},{'floor':.2}):
+            args=self.native_transfer_case(**options)
+            score=evaluate_metrics(*args[:-1],grid=args[-1])
+            self.assertEqual(score['score'],0.)
+        args=self.native_transfer_case()
+        args[-1].edges[0]['clear']=False
+        self.assertIsNone(evaluate_metrics(*args[:-1],grid=args[-1])['score'])
+        args=self.native_transfer_case(placed=False)
+        args[-2]['goal_results'][0]['success']=True
+        self.assertIsNone(evaluate_metrics(*args[:-1],grid=args[-1])['score'])
+
+    def test_native_mixed_capture_only_queries_navigation_arrival(self):
+        from unittest.mock import Mock
+        args=self.native_transfer_case(mixed=True)
+        grid=args[-1]
+        env=Mock()
+        env.native_navigation_sample.return_value=grid.samples[0]
+        grid.capture(env)
+        self.assertEqual(env.native_navigation_sample.call_args.args[0], [grid.goals[1]])

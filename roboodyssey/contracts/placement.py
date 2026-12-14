@@ -33,7 +33,8 @@ def _intersects(a: dict, b: dict, clearance: float) -> bool:
 
 def floor_placement(entity: dict, destination: dict, entities: list[dict], rooms: list[dict],
                     navigation: dict, *, start: tuple[int, int] | None = None,
-                    clearance: float = .03, max_attempts: int = 80) -> dict:
+                    clearance: float = .03, max_attempts: int = 80,
+                    navigation_factory=None) -> dict:
     """Select a reproducible free floor pose and prove its grid approach.
 
     The source must be reachable from the actual planned start. Destination
@@ -58,7 +59,7 @@ def floor_placement(entity: dict, destination: dict, entities: list[dict], rooms
     pickup_cell = tuple(int((pickup[i] - navigation["origin_xy"][i]) / navigation["resolution"])
                         for i in (0, 1))
     others = [item for item in entities if item["object_id"] != entity["object_id"]]
-    base_grid = derive_navigation(rooms, others, resolution=navigation["resolution"],
+    base_grid = navigation_factory(others) if navigation_factory else derive_navigation(rooms, others, resolution=navigation["resolution"],
                                   robot_radius=navigation["robot_radius"],
                                   environment_setup=navigation.get('environment_setup'))
     base_grid['scene_id'] = navigation.get('scene_id')
@@ -102,7 +103,7 @@ def floor_placement(entity: dict, destination: dict, entities: list[dict], rooms
         approach = navigation_task(moved, base_grid, 0, start=pickup_cell)
         if approach is None:
             continue
-        final_grid = derive_navigation(rooms, others + [moved], resolution=base_grid["resolution"],
+        final_grid = navigation_factory(others + [moved]) if navigation_factory else derive_navigation(rooms, others + [moved], resolution=base_grid["resolution"],
                                        robot_radius=base_grid["robot_radius"],
                                        environment_setup=navigation.get('environment_setup'))
         final_grid['scene_id'] = navigation.get('scene_id')
