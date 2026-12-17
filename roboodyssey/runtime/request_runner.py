@@ -99,13 +99,53 @@ def load_runtime_context(root, scene=None):
 def apply_boundary(env: RequestEnvironment, context, mutations, cache, history, output, events=None):
     for mutation in mutations:
         before = actual_state(env, cache)
-        result = prepare_mutation_v3(context, mutation, cache, before, history)
+        def edge(a,b):
+            import math
+            pose=env.get_agent_pose()
+            def sweep(x,y):
+                return env.native_navigation_edge(dict(before=dict(pose,position=x),after=dict(pose,position=y),action='move_forward'))
+            if not sweep(a,b):
+                return False
+            if math.dist(a[:2],b[:2])>.55:
+                count=math.ceil(math.dist(a[:2],b[:2])/.05)
+                for i in range(1,count):
+                    p=[v+(w-v)*i/count for v,w in zip(a,b)]
+                    if not sweep(p,p):
+                        return False
+            return True
+        def pickup_ok(point,obj):
+            import math
+            from ..scenes.isaac_env import AVATAR_INTERACTION
+            chassis=env.chassis
+            env._sync_chassis()
+            actual=env.get_agent_pose()
+            yaw=math.radians(actual['yaw_degrees'])
+            position=[*point[:2],chassis.camera_z]
+            return (chassis.pose_free(position,yaw) and
+                    chassis.approach_free(position,obj['geometry']['world_aabb'],
+                                          env._prim_paths.get(obj['object_id']),
+                                          AVATAR_INTERACTION['pick_radius_m']))
+        edge.pickup_ok=pickup_ok
+        result = prepare_mutation_v3(context, mutation, cache, before, history,
+            edge=edge if callable(getattr(env,'native_navigation_edge',None)) and getattr(env,'chassis',None) is not None else None)
         if result["status"] == "ready":
             if not hasattr(env, "apply_mutation_v5"):
                 raise RuntimeContractError(
                     "environment has no verified v5 mutation method"
                 )
             env.apply_mutation_v5(result)
+            for link in result.get('validation',{}).get('swept_links',[]):
+                pts=link['points']
+                if not all(edge(a,a) and edge(b,b) and edge(a,b) and edge(b,a) for a,b in zip(pts,pts[1:])):
+                    raise RuntimeContractError('post-mutation passage obstructed')
+                link['post_verified']=True
+                link['yaw_degrees']=env.get_agent_pose()['yaw_degrees']
+            anchor=result.get('validation',{}).get('native_entry')
+            if anchor:
+                a,b=anchor['origin'],anchor['endpoint']
+                if not (edge(a,a) and edge(b,b) and edge(a,b)):
+                    raise RuntimeContractError('post-mutation native entry collision')
+                anchor['post_verified']=True
             after = actual_state(env, cache)
             oid = result["object_id"]
             intended = result["geometry"]["world_aabb"]
@@ -148,6 +188,10 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
     run_error = None
     resets = 0
     sequence_id = sessions[0].metadata["sequence_id"]
+    from .session_prefix import enabled
+    from . import visual_gate
+    visual = runner.private_policy and sequence_id.startswith('train261214_')
+    stop_at_failure = enabled(runner.output_root, sequence_id)
     sequence_context = {"sequence_id": sequence_id, "run_id": uuid.uuid4().hex}
     if any((s.metadata["sequence_id"] != sequence_id for s in sessions)):
         raise RuntimeContractError("cannot combine Sessions from different sequences")
@@ -343,6 +387,11 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                     poses, actions, observations, answer = ([], [], [], None)
                     requirements = [goal['inspection_contract'] for goal in gt['goals']
                                     if goal.get('inspection_contract')]
+                    if visual:
+                        if any(g['goal_kind'] in visual_gate.NAV for g in gt['goals']) and not isinstance(dynamic_navigation, NativeNavigation):
+                            raise RuntimeContractError('training navigation requires native visual evidence')
+                        known = {r['object_id'] for r in requirements}
+                        requirements.extend(dict(object_id=oid) for oid in visual_gate.targets(gt['goals']) if oid not in known)
                     capture = lambda: capture_observation(env)
                     if runner.private_policy and requirements:
                         capture = lambda: env.observe_with_evidence(requirements)
@@ -381,6 +430,9 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                         if step == 0:
                             pending = (session, task, gt, before, record)
                             ledger = repair["name_ledger"]
+                        checks = None
+                        if visual:
+                            checks = visual_gate.assess(gt['goals'], actual_state(env, cache), evidence, observation.get('depth'))
                         observations.extend(evidence)
                         poses.append(deepcopy(env.get_agent_pose()))
                         if isinstance(dynamic_navigation, NativeNavigation):
@@ -403,6 +455,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                                 feedback=deepcopy(actions[-1]['result']) if actions else None,
                                 reference=metric_grid, metric_reference=deepcopy(metric_reference),
                                 navigation_history=dynamic_navigation,
+                                **({'visual_training': deepcopy(checks), 'route_probe': visual_gate.route_probe(env, actual_state(env, cache), gt['goals'])} if visual else {}),
                                 raw_public_observation=public_observation(observation, cache, ledger),
                                 navigation_snapshot=deepcopy(env.evaluation_navigation())
                                 if hasattr(env, 'evaluation_navigation') else None,
@@ -480,7 +533,15 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                         resolved = resolve_action(action, cache, ledger)
                         terminated = truncated = False
                         action_started = time.monotonic()
-                        if forbidden:
+                        rejection = visual_gate.guard(name, resolved, checks) if visual else None
+                        clearance = None
+                        if visual and not rejection and resolved is not None and not forbidden:
+                            clearance = visual_gate.carry_check(env, name, resolved, action_before)
+                            if clearance is not None and not clearance['clear']:
+                                rejection = 'held_object_path_blocked'
+                        if rejection:
+                            info = dict(success=False, reason=rejection)
+                        elif forbidden:
                             info = {
                                 "success": False,
                                 "reason": "question_action_not_allowed",
@@ -492,6 +553,8 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                             }
                         else:
                             clock.check()
+                            if clearance and name == 'pick':
+                                resolved = dict(resolved, _training_lift=clearance['lift_waypoints'])
                             _, _, terminated, truncated, info = env.step(resolved)
                         action_elapsed = time.monotonic() - action_started
                         action_seconds += action_elapsed
@@ -509,7 +572,9 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                             "action": action,
                             "before": pose,
                             "after": deepcopy(env.get_agent_pose()),
+                            **({'carry_clearance_v1': clearance} if clearance else {}),
                             "result": _jsonable(info),
+                            **({'visual_training_v1': checks} if visual else {}),
                             "action_source": response.get("action_source", "agent"),
                             "observation_frame_id": runner._response_frame_id,
                             "request_seconds": request_elapsed,
@@ -659,6 +724,8 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                         "task_results": results,
                     },
                 )
+                if stop_at_failure and result['success'] is not True:
+                    break
             events.emit("session_complete", reason_code="completed")
             events.close("completed")
             events = None
@@ -769,3 +836,5 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
 
     return deepcopy(dict(scene_id=scene_id, sequence_context=sequence_context,
                          history=history, ledger=ledger, memory=memory))
+
+# visual_training_v1

@@ -87,6 +87,16 @@ class NativeNavigation(DynamicNavigation):
                            and result.get('interaction_reachable') is True)
             else:
                 reached = sample['standing_clear'] is True and sample['goals_reached'][len(hits)] is True
+            if reached and actions and 'visual_training_v1' in actions[0]:
+                step = index // 2
+                if step >= len(actions) or (not requested and index % 2):
+                    continue
+                event = actions[step]
+                checks = event.get('visual_training_v1', [])
+                reached = (len(checks) == len(goals) and checks[len(hits)]['ok'] is True
+                           and checks[len(hits)]['object_id'] == goal['target']['object_ids'][0]
+                           and required_action_name(event) == (requested or 'no_op')
+                           and event['result'].get('success') is True)
             if reached:
                 hits.append(index)
         return hits
@@ -123,3 +133,5 @@ class NativeNavigation(DynamicNavigation):
         result = cls(data['goals'], data['identity'])
         result.samples, result.edges = data['samples'], data['edges']
         return result
+
+# visual_training_v1

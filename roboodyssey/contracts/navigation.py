@@ -35,6 +35,10 @@ def _parents_from_goal(
     directions = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
     while queue:
         current = queue.popleft()
+        for nxt in grid.get('_swept_links',{}).get(current,()):
+            if nxt not in parent and not blocked[nxt[1]][nxt[0]]:
+                parent[nxt]=current
+                queue.append(nxt)
         for dx, dy in directions:
             nxt = (current[0] + dx, current[1] + dy)
             if (
@@ -143,6 +147,7 @@ def navigation_task(
     arrival_grid=None,
     arrival_goal: dict | None = None,
     start_position: list[float] | None = None,
+    approach_filter=None,
 ) -> tuple[dict, dict] | None:
     if arrival_grid is not None:
         if arrival_goal is None or (start is None and start_position is None):
@@ -156,7 +161,16 @@ def navigation_task(
     else:
         if arrival_goal is not None or start_position is not None:
             raise ValueError('arrival evidence is required for a contextual approach route')
-        goal = nearest_free(grid, _object_center(entity), str(entity.get("room_id")))
+        if approach_filter is None or start is None:
+            goal = nearest_free(grid, _object_center(entity), str(entity.get("room_id")))
+        else:
+            # Restrict the search to reachable cells before ranking by distance.
+            label = grid['room_ids'].index(entity['room_id']) + 1
+            center = _object_center(entity)
+            candidates = sorted((math.dist(cell_world(grid,(x,y))[:2],center),(x,y))
+                                for x,y in _parents_from_goal(grid,start)
+                                if grid['room_labels'][y][x] == label)
+            goal = next((pt for _,pt in candidates if approach_filter(cell_world(grid,pt))), None)
         if goal is None:
             return None
         parents = _parents_from_goal(grid, goal)

@@ -86,7 +86,7 @@ def sample_navigation_geometry(stage, objects, rooms, grid, *, inputs, door_stat
     if len(floors) != 1:
         raise ValueError('PhysX reference grid requires one floor height')
     floor = next(iter(floors))
-    ground_paths = {room.get('floor_geometry_source') for room in rooms}
+    ground_paths = {path for room in rooms for path in ([room.get('floor_geometry_source')] if isinstance(room.get('floor_geometry_source'), str) else room.get('floor_geometry_source', []))}
     if None in ground_paths or not all(stage.GetPrimAtPath(path) for path in ground_paths):
         raise ValueError('PhysX reference needs authored floor geometry paths')
     roots = sorted([(obj['prim_path'], obj) for obj in objects], key=lambda row: len(row[0]), reverse=True)
@@ -94,6 +94,7 @@ def sample_navigation_geometry(stage, objects, rooms, grid, *, inputs, door_stat
     source_roots = ['/' + path for path in source_roots]
     identity = collision_state(stage, source_roots, excluded_paths)
     bbox = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ['default', 'render', 'proxy'])
+    collision_bbox = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ['default', 'render', 'proxy', 'guide'], False, True)
     records = {}
     for path, obj in roots:
         world = _world_range(bbox, stage.GetPrimAtPath(path), {p for p, _ in roots if p != path})
@@ -136,7 +137,7 @@ def sample_navigation_geometry(stage, objects, rooms, grid, *, inputs, door_stat
             ancestor = ancestor.GetParent()
         if not rigid and not any(under(path, root) for root, _ in roots):
             structural_supports.add(path)
-        box = bbox.ComputeWorldBound(prim).ComputeAlignedRange()
+        box = collision_bbox.ComputeWorldBound(prim).ComputeAlignedRange()
         if box.IsEmpty():
             raise ValueError('enabled collider has no bounds: ' + path)
         low, high = box.GetMin(), box.GetMax()
@@ -207,6 +208,31 @@ def sample_navigation_geometry(stage, objects, rooms, grid, *, inputs, door_stat
             'elapsed_s': time.monotonic()-start, 'complete': True}
 
 
+class CollisionIdentityCache:
+    """Cache only between USD change notices; retain the exact source digest.
+
+    Any stage change invalidates all entries, including prototype, ancestor,
+    collider and composition edits. No path filter can hide a dependency.
+    """
+    def __init__(self, stage):
+        from pxr import Tf, Usd
+        self.stage = stage
+        self.values = {}
+        self.notice = Tf.Notice.Register(Usd.Notice.ObjectsChanged, self.invalidate, stage)
+
+    def invalidate(self, notice, sender):
+        self.values.clear()
+
+    def get(self, roots, excluded_paths=()):
+        key = (tuple(roots), tuple(excluded_paths))
+        if key not in self.values:
+            self.values[key] = collision_state(self.stage, roots, excluded_paths)
+        return self.values[key]
+
+    def close(self):
+        self.notice.Revoke()
+
+
 def runtime_navigation_geometry(env, objects):
     """Re-measure changed collisions; never fall back to an object's envelope."""
     setup = getattr(env, '_environment_setup', None) or {}
@@ -215,7 +241,18 @@ def runtime_navigation_geometry(env, objects):
         return
     from ..contracts.doors import profile_digest
     ignored = [obj['prim_path'] for obj in objects.values() if obj.get('held')]
-    key = collision_state(env.stage, source['source_roots'], ignored)
+    identity = getattr(env, '_collision_identity_cache', None)
+    if identity is None or identity.stage != env.stage:
+        if identity is not None:
+            identity.close()
+        try:
+            identity = env._collision_identity_cache = CollisionIdentityCache(env.stage)
+        except ImportError:
+            # CPU evidence providers may supply collision_state without USD.
+            # Without change notices, always recompute; never reuse a digest.
+            identity = None
+    key = (identity.get(source['source_roots'], ignored) if identity is not None
+           else collision_state(env.stage, source['source_roots'], ignored))
     cached = getattr(env, '_reference_geometry_cache', None)
     if key == source['collision_state_sha256']:
         cached = source

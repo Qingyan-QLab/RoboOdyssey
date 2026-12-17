@@ -21,7 +21,7 @@ from .lighting import LightingConfig
 AVATAR_INTERACTION = {
     'version': 'avatar_fixed_offset_v1',
     'pick_radius_m': 1.5, 'place_offset_m': .8,
-    'held_offset': [.75, .35, -.22],
+    'held_offset': [.30, 0.0, -.22],
 }
 
 
@@ -964,8 +964,9 @@ class IsaacVLNEnv:
                 if body:
                     body.CreateKinematicEnabledAttr(True)
                 xform = UsdGeom.Xformable(prim)
-                xform.MakeMatrixXform().Set(matrices[int(opened)])
-                xform.SetResetXformStack(True)
+                parent_world = UsdGeom.Xformable(prim.GetParent()).ComputeLocalToWorldTransform(0)
+                xform.MakeMatrixXform().Set(matrices[int(opened)] * parent_world.GetInverse())
+                xform.SetResetXformStack(False)
         self._cabinet_slices = None
         return True
 
@@ -1239,6 +1240,8 @@ class IsaacVLNEnv:
         self._held_object = object_id
         self._objects[object_id]["held"] = True
         self._set_kinematic(object_id, True)
+        for waypoint in action.get('_training_lift', ()):
+            self._set_object_world_position(object_id, waypoint)
         self._follow_held_object()
         return {"success": True, "reason": "picked", "object_id": object_id, "held_object": object_id}
 

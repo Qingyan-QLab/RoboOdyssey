@@ -34,7 +34,7 @@ def _intersects(a: dict, b: dict, clearance: float) -> bool:
 def floor_placement(entity: dict, destination: dict, entities: list[dict], rooms: list[dict],
                     navigation: dict, *, start: tuple[int, int] | None = None,
                     clearance: float = .03, max_attempts: int = 80,
-                    navigation_factory=None) -> dict:
+                    navigation_factory=None, candidate_ok=None, grid_ok=None, pickup_ok=None) -> dict:
     """Select a reproducible free floor pose and prove its grid approach.
 
     The source must be reachable from the actual planned start. Destination
@@ -52,7 +52,7 @@ def floor_placement(entity: dict, destination: dict, entities: list[dict], rooms
     room_id = str(destination["room_id"])
     if room_id == entity.get("room_id"):
         raise PlacementError("region transfer must change room")
-    source = navigation_task(entity, navigation, 0, start=start)
+    source = navigation_task(entity, navigation, 0, start=start, approach_filter=pickup_ok)
     if source is None:
         raise PlacementError("pickup object is not reachable from current start")
     pickup = source[1]["reference_trajectory"]["points"][-1]["position"]
@@ -65,6 +65,8 @@ def floor_placement(entity: dict, destination: dict, entities: list[dict], rooms
     base_grid['scene_id'] = navigation.get('scene_id')
     if navigation.get('robot_profile') is not None:
         base_grid['robot_profile'] = deepcopy(navigation['robot_profile'])
+    if '_swept_links' in navigation:
+        base_grid['_swept_links']=navigation['_swept_links']
     polygon = destination.get("boundary_polygon", [])
     if not polygon:
         raise PlacementError("destination has no floor polygon")
@@ -83,8 +85,17 @@ def floor_placement(entity: dict, destination: dict, entities: list[dict], rooms
         point = cell_world(base_grid, cell)
         minimum = [point[0] - sizes[0] / 2, point[1] - sizes[1] / 2,
                    float(destination.get("floor_height", 0))]
+        # A same-floor translation must preserve a measured floor pose.
+        # A table-to-floor transfer still requires whole-height evidence.
+        record=entity['geometry'].get('navigation',{})
+        if (record and not record.get('whole_height_sampled')
+                and abs(bounds['min'][2]-minimum[2])<=1e-4
+                and abs(navigation['floor_height']-minimum[2])<=1e-6):
+            minimum[2]=bounds['min'][2]
         maximum = [minimum[i] + sizes[i] for i in range(3)]
         candidate = {"min": minimum, "max": maximum}
+        if candidate_ok is not None and not candidate_ok(candidate):
+            continue
         # Check the full footprint perimeter against potentially concave rooms.
         spacing = base_grid["resolution"] / 2
         perimeter = []
@@ -109,13 +120,17 @@ def floor_placement(entity: dict, destination: dict, entities: list[dict], rooms
         final_grid['scene_id'] = navigation.get('scene_id')
         if navigation.get('robot_profile') is not None:
             final_grid['robot_profile'] = deepcopy(navigation['robot_profile'])
+        if '_swept_links' in navigation:
+            final_grid['_swept_links']=navigation['_swept_links']
         final = navigation_task(moved, final_grid, 0, start=pickup_cell)
         if final is None:
+            continue
+        if grid_ok is not None and not grid_ok(final_grid):
             continue
         return {"entity": moved, "navigation": final_grid,
                 "pickup_trajectory": source[1]["reference_trajectory"],
                 "placement_trajectory": final[1]["reference_trajectory"],
                 "validation": {"method": "floor_polygon_aabb_and_grid_approach_v1",
-                               "clearance_m": clearance, "physics_execution_verified": False},
+                               "pickup_point": list(pickup), "clearance_m": clearance, "physics_execution_verified": False},
                 "relation_after": {"type": "in_room", "room_id": room_id}}
     raise PlacementError(f"no collision-free, approachable floor placement in {room_id}")

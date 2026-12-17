@@ -13,6 +13,8 @@ def write_summary(dataset, result_root):
     from .requests import request_totals
 
     root = Path(result_root)
+    from ..runtime.session_prefix import enabled, check_session
+    stop_at_failure = enabled(root, dataset.sequence_identity()['sequence_id']) if root.with_suffix('.prefix-v2').is_file() else False
     sessions = []
     tasks = []
     errors = []
@@ -26,10 +28,18 @@ def write_summary(dataset, result_root):
                 else {"run_status": "missing", "task_results": []}
             )
             actual = metrics.get("task_results", [])
+            roster = [t["task_id"] for t in record.tasks]
+            matches = [r.get("task_id") for r in actual] == roster
+            if stop_at_failure:
+                try:
+                    check_session(roster,actual)
+                    matches = True
+                except (ValueError,TypeError,KeyError):
+                    matches = False
             if (
                 metrics.get("evaluation_valid") is False
                 or metrics.get("run_status") != "completed"
-                or [r.get("task_id") for r in actual] != [t["task_id"] for t in record.tasks]
+                or not matches
             ):
                 errors.append(
                     {

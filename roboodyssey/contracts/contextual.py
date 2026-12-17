@@ -155,7 +155,7 @@ def failed_causes(history, object_ids, binding=None):
             causes.extend(deepcopy(event['failure_causes']))
     return causes
 
-def prepare_mutation_v3(initial, mutation, cache, state, history):
+def prepare_mutation_v3(initial, mutation, cache, state, history, *, edge=None):
     from .requests import prepare_mutation
     state = normalize_state(cache, state)
     changes = mutation.get('changes')
@@ -176,7 +176,7 @@ def prepare_mutation_v3(initial, mutation, cache, state, history):
             return {'status':'skipped','object_id':oid,'reason':'bound request did not establish actual location experience'}
     elif event.get('reason_code') not in {'already_satisfied', 'unavailable'}:
         raise RuntimeContractError('mutation source dispatch decision missing')
-    return prepare_mutation(initial, mutation, state, history)
+    return prepare_mutation(initial, mutation, state, history, edge=edge)
 
 def instantiate_request_v3(public, truth, template, cache, state, history, introduced=None, *, state_source='actual', navigation=None):
     """Resolve shared semantics from explicitly actual or planned experiences.
