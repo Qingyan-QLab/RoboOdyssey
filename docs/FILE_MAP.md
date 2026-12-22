@@ -3,7 +3,7 @@
 由 `python -m roboodyssey inventory` 生成；`python -m roboodyssey inventory --check` 检查遗漏和过期。
 只维护生成器中的文件用途；目录、链接和主要定义从源码提取。无需同步改写 PROJECT_GUIDE。
 
-本页逐项列出 **171 个源码、配置、文档和测试文件**。
+本页逐项列出 **176 个源码、配置、文档和测试文件**。
 不导入被检查模块，不读取模型、视频或场景资产内容，不启动 Isaac/GPU。
 运行产物/本地文件按末尾目录模板说明，不逐项列出每次实验产生的重复文件。
 
@@ -57,7 +57,8 @@ RoboOdyssey/
 │   │   ├── references.py
 │   │   ├── requests.py
 │   │   ├── snapshots.py
-│   │   └── state.py
+│   │   ├── state.py
+│   │   └── swept.py
 │   ├── data/
 │   │   ├── README.md
 │   │   ├── __init__.py
@@ -114,7 +115,9 @@ RoboOdyssey/
 │   │   ├── recording.py
 │   │   ├── request_events.py
 │   │   ├── request_runner.py
+│   │   ├── session_prefix.py
 │   │   ├── session_runner.py
+│   │   ├── visual_gate.py
 │   │   └── wall_clock.py
 │   ├── scenes/
 │   │   ├── robot_assets/
@@ -186,6 +189,8 @@ RoboOdyssey/
 │   ├── test_dynamic_navigation.py
 │   ├── test_evaluation_metrics.py
 │   ├── test_external_sources.py
+│   ├── test_fps_archive.py
+│   ├── test_fps_candidate.py
 │   ├── test_navigation_arrival.py
 │   ├── test_navigation_evidence.py
 │   ├── test_observations.py
@@ -306,6 +311,7 @@ RoboOdyssey/
 | [requests.py](../roboodyssey/contracts/requests.py) | 完整请求的实际历史记录、旧契约修补和 mutation 放置校验。 | `history_event`, `prepare_mutation` |
 | [snapshots.py](../roboodyssey/contracts/snapshots.py) | 计划/实际来源隔离、状态版本、快照分支与缓存失效。 | `state_version`, `StateSnapshot`, `StateBranch` |
 | [state.py](../roboodyssey/contracts/state.py) | 对象真实几何、位置签名、冻结参考缓存和哈希。 | `apply_object_deltas`, `label`, `attributes`, `geometry`, `location_signature`, `build_runtime_cache`, `same_location` |
+| [swept.py](../roboodyssey/contracts/swept.py) | 运动路径扫掠碰撞检查。 | `connect` |
 
 ### roboodyssey/data
 
@@ -390,14 +396,16 @@ Importing this package or answers does not import restools or Isaac. | — |
 | 文件 | 内容 / 作用 | 主要函数 / 类 |
 |---|---|---|
 | [__init__.py](../roboodyssey/runtime/__init__.py) | Python 包入口。 Continuous request execution, observations and evidence logging. | — |
-| [capture.py](../roboodyssey/runtime/capture.py) | 可选原始 RGB/depth、实际状态、位姿与帧引用归档。 | `ObservationArchive` |
+| [capture.py](../roboodyssey/runtime/capture.py) | 可选原始 RGB/depth、实际状态、位姿与帧引用归档。 | `OrderedWriter`, `ObservationArchive` |
 | [environment.py](../roboodyssey/runtime/environment.py) | 当前请求运行器的环境接口。 | `RequestEnvironment` |
 | [observations.py](../roboodyssey/runtime/observations.py) | 真实时间 2 FPS 采样时钟与漏采审计；采到的帧立即交给发送方，不缓冲。 | `capture_observation`, `ObservationClock` |
 | [policy.py](../roboodyssey/runtime/policy.py) | 私有策略适配与公共 sequence 执行、真实环境工厂及来源记录。 | `InProcessPolicyAgent`, `make_isaac_env_factory`, `run_sequence` |
 | [recording.py](../roboodyssey/runtime/recording.py) | CPU ffmpeg 录像、帧时间索引和编码器收尾。 | `RecordingError`, `validate_video_options`, `rgb_image`, `wrap`, `SessionRecorder` |
 | [request_events.py](../roboodyssey/runtime/request_events.py) | 任务/动作/reset/mutation 事件，GUI 和录像联动。 | `RequestEvents`, `state_changes`, `source_context` |
-| [request_runner.py](../roboodyssey/runtime/request_runner.py) | v5 请求修补、真实状态、名称账本、连续历史和任务执行。 | `append`, `actual_state`, `public_observation`, `resolve_action`, `load_runtime_context`, `apply_boundary`, `run_requests` |
+| [request_runner.py](../roboodyssey/runtime/request_runner.py) | v5 请求修补、真实状态、名称账本、连续历史和任务执行。 | `append`, `FrameState`, `actual_state`, `public_observation`, `resolve_action`, `load_runtime_context`, `apply_boundary`, `run_requests` |
+| [session_prefix.py](../roboodyssey/runtime/session_prefix.py) | 验证连续会话前缀、历史事件和序列衔接。 | `enabled`, `check_session`, `selection`, `retain` |
 | [session_runner.py](../roboodyssey/runtime/session_runner.py) | Agent 通信、观测流及完整请求执行入口。 | `SessionRunner` |
+| [visual_gate.py](../roboodyssey/runtime/visual_gate.py) | 对可视化观测执行可读性和风险门控。 | `targets`, `assess`, `guard`, `swept_boxes`, `carry_check`, `lift_path`, `route_probe` |
 | [wall_clock.py](../roboodyssey/runtime/wall_clock.py) | 任务、Session 和场景的墙钟预算及独立进程监督。 | `WallClock` |
 
 ### roboodyssey/scenes
@@ -412,7 +420,7 @@ Importing this package or answers does not import restools or Isaac. | — |
 | [isaac_env.py](../roboodyssey/scenes/isaac_env.py) | Isaac 场景、相机、导航/搬运、碰撞、reset 及权威世界状态。 | `EnvConfig`, `IsaacVLNEnv` |
 | [lighting.py](../roboodyssey/scenes/lighting.py) | 准备与执行共用的显式基准照明配置，记录参数并拒绝静默失败。 | `LightingConfig`, `apply_scene_lighting` |
 | [navigation_evidence.py](../roboodyssey/scenes/navigation_evidence.py) | 评测与 Oracle 共用的 PhysX 导航证据身份校验。 | `verify_navigation_evidence` |
-| [request_evidence.py](../roboodyssey/scenes/request_evidence.py) | 面向评分器的当前帧可见性与检查取证。 | `collision_state`, `wait_navigation_cooking`, `sample_navigation_geometry`, `runtime_navigation_geometry`, `runtime_state`, `observe`, `apply_mutation` |
+| [request_evidence.py](../roboodyssey/scenes/request_evidence.py) | 面向评分器的当前帧可见性与检查取证。 | `collision_state`, `wait_navigation_cooking`, `sample_navigation_geometry`, `CollisionIdentityCache`, `runtime_navigation_geometry`, `runtime_state`, `observe`, `apply_mutation` |
 | [robot_body.py](../roboodyssey/scenes/robot_body.py) | 本体选择、CPU 列表/校验、USD 配置与资产身份；高层身体位置/朝向同步。 | `robot_assets_root`, `validate_robot_selection`, `RobotSelection`, `resolve_robot`, `main`, `RobotBodyConfig`, `load_robot_profile`, `default_robot_body` 等 14 个定义 |
 
 ### roboodyssey/scenes/robot_assets
@@ -504,6 +512,8 @@ Importing this package or answers does not import restools or Isaac. | — |
 | [test_dynamic_navigation.py](../tests/test_dynamic_navigation.py) | 柜门动作分阶段导航证据、顺序目标与快照校验回归。 | `DynamicNavigationTests`, `CabinetSliceCacheTests`, `CabinetRollbackTests`, `CabinetRelationTests`, `NativeNavigationTests` |
 | [test_evaluation_metrics.py](../tests/test_evaluation_metrics.py) | 部分得分、绕路/墙体/目标顺序、reset 计费、参考哈希及新旧评分回归。 | `pose`, `truth`, `trajectory`, `nav_score`, `PathMetricTests`, `SemanticMetricTests`, `ReproducibilityTests` |
 | [test_external_sources.py](../tests/test_external_sources.py) | 目录/tar 加载、恶意归档拒绝及核心交互评分回归。 | `ExternalSourceTests` |
+| [test_fps_archive.py](../tests/test_fps_archive.py) | 异步观测归档顺序、校验和与异常传播回归。 | `ArchiveTests` |
+| [test_fps_candidate.py](../tests/test_fps_candidate.py) | 固定动作时钟与帧状态隔离回归。 | `FixedActionTests` |
 | [test_navigation_arrival.py](../tests/test_navigation_arrival.py) | 隔墙、门洞、窄缝、物体接近与地点路径距离的统一到达区域回归。 | `goal`, `wall_grid`, `ObstacleAwareArrivalTests`, `PhysxReferenceTests`, `HeldGeometrySamplingTests`, `ArchivedNavigationRefreshTests` |
 | [test_navigation_evidence.py](../tests/test_navigation_evidence.py) | 导航证据跨版本保存与场景、本体身份校验回归。 | `NavigationEvidenceTests` |
 | [test_observations.py](../tests/test_observations.py) | 固定时钟、慢 Agent 持续收帧、阻塞接收/渲染失败和 JSONL 通信 CPU 回归。 | `ManualTime`, `ObservationTests` |
