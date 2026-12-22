@@ -36,30 +36,52 @@ class ObservationClock:
         self.next_slot = self.frame_id = 0
         self.missed = 0
 
+
+        self.fixed_actions = False
+        self.action_ticks = 0
+        self.awaiting_action = False
+
+    def commit_action(self):
+        """Advance the discrete kinematic world once per completed decision."""
+        if not self.fixed_actions or not self.awaiting_action:
+            raise RuntimeError("no outstanding kinematic frame")
+        self.action_ticks += 1
+        self.awaiting_action = False
+
     def _emit(self, event, **values):
         if self.on_event:
             self.on_event(event, **values)
 
     def set_source(self, source):
+        if source is None:
+            self.awaiting_action = False
         self.source = source
         if source is not None:
             now = self.clock()
             if self.origin is None:
                 self.origin = now
-            else:
+            elif not self.fixed_actions:
                 # Idle task/session transitions are not acquisition failures.
                 # Keep the same grid and wait for the next eligible slot.
                 self.next_slot = max(self.next_slot, math.ceil((now - self.origin) / self.period))
 
     def poll(self):
+        # Background transport polling must never advance an action clock.
+        if self.fixed_actions:
+            return
+        return self._sample()
+
+    def _sample(self):
         if self.source is None:
             return
         started = self.clock()
         deadline = self.origin + self.next_slot * self.period
-        if started < deadline:
+        if not self.fixed_actions and started < deadline:
             return
         slot = max(self.next_slot, math.floor((started - self.origin) / self.period))
-        missed = slot - self.next_slot
+        if self.fixed_actions:
+            slot = self.action_ticks
+        missed = 0 if self.fixed_actions else slot - self.next_slot
         self.next_slot = slot + 1
         observation, evidence = self.source()
         # Camera buffers can be reused by the following render. Freeze RGB,
@@ -67,6 +89,9 @@ class ObservationClock:
         observation, evidence = deepcopy(observation), deepcopy(evidence)
         completed = self.clock()
         after_render = math.floor((completed - self.origin) / self.period) + 1
+        if self.fixed_actions:
+            after_render = self.next_slot
+            self.awaiting_action = True
         missed += max(0, after_render - self.next_slot)
         self.next_slot = max(self.next_slot, after_render)
         self.missed += missed
@@ -80,6 +105,10 @@ class ObservationClock:
             'lateness_seconds': started - (self.origin + slot * self.period),
             'missed_slots': missed, 'missed_slots_total': self.missed,
         }
+        if self.fixed_actions:
+            timing.update(timebase='kinematic_action_v1', simulation_time_s=slot * self.period,
+                          simulation_dt_s=self.period, scheduled_monotonic_s=started,
+                          lateness_seconds=0.0)
         observation['timing'] = timing
         self._emit('sample', **timing)
         if self.on_sample is not None:
@@ -89,6 +118,10 @@ class ObservationClock:
     def take(self, on_wait=None):
         if self.source is None:
             raise RuntimeError('observation source is not active')
+        if self.fixed_actions:
+            if self.awaiting_action:
+                raise RuntimeError("previous kinematic frame has no committed action")
+            return self._sample()
         while True:
             sample = self.poll()
             if sample is not None:

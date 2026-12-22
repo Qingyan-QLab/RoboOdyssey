@@ -127,6 +127,9 @@ class SessionRunner:
         self.observations.on_sample = self._capture_observation if observation_archive is not None else None
         from .policy import InProcessPolicyAgent
         self.private_policy = isinstance(agent, InProcessPolicyAgent)
+        if self.private_policy and observation_clock is None:
+            import os
+            self.observations.fixed_actions = os.getenv("ODYSSEY_KINEMATIC_2HZ") == "1"
         self._observation_task_id = None
         self._observation_context = None
         self._public_observation = lambda value: value
@@ -145,7 +148,15 @@ class SessionRunner:
     def _capture_observation(self, observation, evidence):
         if self._capture_context is None:
             raise RuntimeError('raw observation capture requires an actual state source')
-        self.observation_archive.save(observation, **self._capture_context())
+        if getattr(self.observations, 'fixed_actions', False):
+            from .capture import OrderedWriter
+            started = time.monotonic()
+            if getattr(self, '_writer', None) is None:
+                self._writer = OrderedWriter(self.observation_archive)
+            self._writer.submit(observation, self._capture_context())
+            self._archive_submit_s = time.monotonic() - started
+        else:
+            self.observation_archive.save(observation, **self._capture_context())
 
     def _set_policy_context(self, **context):
         if self.private_policy:
@@ -177,8 +188,22 @@ class SessionRunner:
         self._stream_evidence = []
         self._sent_frame_ids = set()
         self.observations.set_source(source)
+        if getattr(self.observations, 'fixed_actions', False) and self.private_policy:
+            import gc
+            if getattr(self, '_previous_gc', None) is None:
+                self._previous_gc = gc.get_threshold()
+                first, second, third = self._previous_gc
+                if first:
+                    gc.set_threshold(max(first, 65000), second, third)
 
     def _end_observations(self):
+        if getattr(self, '_previous_gc', None) is not None:
+            import gc
+            gc.set_threshold(*self._previous_gc)
+            self._previous_gc = None
+        writer, self._writer = getattr(self, '_writer', None), None
+        if writer is not None:
+            writer.close()
         self.observations.set_source(None)
         self._observation_task_id = None
         self._observation_context = None

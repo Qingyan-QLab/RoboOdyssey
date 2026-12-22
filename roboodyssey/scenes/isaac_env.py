@@ -217,6 +217,13 @@ class IsaacVLNEnv:
             "focal_length_mm": float(self.config.focal_length_mm),
         }
 
+    def begin_frame_profile(self):
+        self._frame_profile = dict(render_count=0, render_s=0., kit_update_s=0.,
+                                   geometry_reads=0, geometry_s=0., navigation_s=0.)
+
+    def end_frame_profile(self):
+        return self.__dict__.pop('_frame_profile', {})
+
     def render_once(self):
         """Force one Replicator render for cameras on Kit versions where
         ``app.update()`` alone does not advance the render product."""
@@ -225,7 +232,12 @@ class IsaacVLNEnv:
             # This environment applies high-level actions through authored USD
             # transforms. Observation must not advance gravity/contact solving:
             # that drifts unrelated objects and corrupts failure-cause snapshots.
+            import time
+            started = time.monotonic()
             rep.orchestrator.step(rt_subframes=1, delta_time=0.0, pause_timeline=True, wait_for_render=True)
+            if hasattr(self, '_frame_profile'):
+                self._frame_profile['render_count'] += 1
+                self._frame_profile['render_s'] += time.monotonic() - started
             self._completed_render_sequence = getattr(self, '_completed_render_sequence', 0) + 1
             return self._completed_render_sequence
         except Exception:
@@ -1295,6 +1307,13 @@ class IsaacVLNEnv:
                 "room_id": self._objects[object_id].get("room_id")}
 
     def step(self, action: dict[str, Any] | str):
+        return self._apply_action(action, observe=True)
+
+    def step_without_observation(self, action):
+        # Preserve bridge callbacks when an external pose consumer is attached.
+        return self._apply_action(action, observe=self._sensor_bridge is not None)
+
+    def _apply_action(self, action, *, observe):
         action = {"action": action} if isinstance(action, str) else dict(action)
         name = str(action.get("action", "no_op"))
         info: dict[str, Any] = {"success": True, "action": name, "collision": False}
@@ -1372,8 +1391,12 @@ class IsaacVLNEnv:
             self._reset_applied = False
         self._last_action_feedback = deepcopy(info)
         import omni.kit.app
+        import time
+        started = time.monotonic()
         omni.kit.app.get_app().update()
-        return self.observe(), 0.0, False, False, info
+        if hasattr(self, '_frame_profile'):
+            self._frame_profile['kit_update_s'] += time.monotonic() - started
+        return (self.observe() if observe else None), 0.0, False, False, info
 
     def _step_room_door(self, requested, name):
         if requested not in self._door_cells and requested:

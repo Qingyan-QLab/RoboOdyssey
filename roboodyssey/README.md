@@ -22,3 +22,5 @@ Builder／DataSynth 使用 `archives/scenes/*.tar` 和 `archives/sequences/*.tar
 
 新参考导航使用带来源和初始几何的 PhysX 逐物体占用；准备和运行时共用采样与读取规则。
 证据缺失或失效时明确拒绝建图，详见 [参考占用契约](../docs/PUBLIC_API.md#physx-reference-occupancy)。
+
+For optional fixed-step in-process synthesis see [the observation protocol](../docs/PROTOCOL.md#opt-in-kinematic-synthesis).

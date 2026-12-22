@@ -211,17 +211,47 @@ def sample_navigation_geometry(stage, objects, rooms, grid, *, inputs, door_stat
 class CollisionIdentityCache:
     """Cache only between USD change notices; retain the exact source digest.
 
-    Any stage change invalidates all entries, including prototype, ancestor,
-    collider and composition edits. No path filter can hide a dependency.
+    Retain invalidation for prototype, ancestor,
+    collider and composition edits.
     """
     def __init__(self, stage):
         from pxr import Tf, Usd
         self.stage = stage
         self.values = {}
+        self.geometry = None
+        self.generation = 0
+        self.last_change = str()
         self.notice = Tf.Notice.Register(Usd.Notice.ObjectsChanged, self.invalidate, stage)
 
     def invalidate(self, notice, sender):
+        # Only ordinary transform value changes outside every collision tree
+        # can be ignored. USD composition, prototypes and ancestors stay strict.
+        if not self.values:
+            return
+        if not notice.GetResyncedPaths():
+            paths = notice.GetChangedInfoOnlyPaths()
+            if paths and all(self._unrelated_transform(p) for p in paths):
+                return
+        self.generation += 1
+        paths = list(notice.GetResyncedPaths()) or list(notice.GetChangedInfoOnlyPaths())
+        self.last_change = str(paths[0]) if paths else 'unknown'
+        self.geometry = None
         self.values.clear()
+
+    def _unrelated_transform(self, path):
+        if not path.IsPropertyPath() or not (
+                path.name.startswith('xformOp:') or str(path).startswith('/Render/')):
+            return False
+        owner = path.GetPrimPath()
+        if not owner.IsAbsolutePath() or str(owner).startswith('/__'):
+            return False
+        for roots, _ in self.values:
+            for root in roots:
+                from pxr import Sdf
+                source = Sdf.Path(root)
+                if owner.HasPrefix(source) or source.HasPrefix(owner):
+                    return False
+        return True
 
     def get(self, roots, excluded_paths=()):
         key = (tuple(roots), tuple(excluded_paths))
@@ -251,8 +281,18 @@ def runtime_navigation_geometry(env, objects):
             # CPU evidence providers may supply collision_state without USD.
             # Without change notices, always recompute; never reuse a digest.
             identity = None
+    profile = getattr(env, '_frame_profile', None)
+    started = time.monotonic()
+    if profile is not None:
+        if identity is not None:
+            profile['last_change'] = identity.last_change
+            profile.setdefault('digest_s', 0.)
+        profile['digest_reads'] = profile.get('digest_reads', 0) + int(
+            identity is None or (tuple(source['source_roots']), tuple(ignored)) not in identity.values)
     key = (identity.get(source['source_roots'], ignored) if identity is not None
            else collision_state(env.stage, source['source_roots'], ignored))
+    if profile is not None:
+        profile['digest_s'] = profile.get('digest_s', 0.) + time.monotonic() - started
     cached = getattr(env, '_reference_geometry_cache', None)
     if key == source['collision_state_sha256']:
         cached = source
@@ -303,9 +343,49 @@ def _world_range(bbox, prim, excluded):
 
 
 def runtime_state(env):
+    started = time.monotonic()
     from pxr import Usd, UsdGeom
     bbox=UsdGeom.BBoxCache(Usd.TimeCode.Default(),[UsdGeom.Tokens.default_,UsdGeom.Tokens.render,UsdGeom.Tokens.proxy])
-    result=deepcopy(env.runtime_state())
+    # Isaac returns owned objects. Do not copy this already detached graph twice.
+    profile = getattr(env, '_frame_profile', None)
+    result = None if profile is not None else deepcopy(env.runtime_state())
+    if profile is not None:
+        for metric in ('geometry_hits', 'digest_reads', 'digest_s'):
+            profile.setdefault(metric, 0)
+    identity = getattr(env, '_collision_identity_cache', None)
+    source = (getattr(env, '_environment_setup', None) or {}).get('navigation_geometry')
+    reusable = (profile is not None and identity is not None and source is not None
+                and identity.stage == env.stage and not env._held_object)
+    if reusable:
+        roots = tuple(source['source_roots'])
+        bindings = tuple((oid, env._prim_paths[oid]) for oid in env._objects)
+        reusable = ((roots, ()) in identity.values
+                    and all(any(p.startswith(r + '/') for r in roots) for _, p in bindings))
+    if reusable:
+        generation = identity.generation
+        key = (generation, bindings, frozenset(env._pickable), source['collision_state_sha256'])
+        if identity.geometry is not None and identity.geometry[0] == key:
+            # Only round-trip in-memory primitive trees created below.
+            # Never accept serialized data from files or other processes.
+            import marshal
+            data = marshal.loads(identity.geometry[1])
+            result = dict(schema_version=1, held_object=None, door_open=sorted(env._door_open),
+                          agent_pose=env.get_agent_pose(), objects={})
+            for oid, current in env._objects.items():
+                obj = deepcopy({k: v for k, v in current.items()
+                                if k not in ('geometry', 'interaction_position', 'pose')})
+                result['objects'][oid] = obj
+                obj.pop('pose', None)
+                obj.update(object_id=oid, held=False)
+                obj['geometry'], obj['interaction_position'] = data[oid]
+            result['robot_pose'] = env.get_agent_pose()
+            result['floor_heights'] = {r['room_id']: r.get('floor_height', env._floor_height)
+                                       for r in env._metadata['rooms']}
+            profile['geometry_hits'] = profile.get('geometry_hits', 0) + 1
+            profile['geometry_s'] += time.monotonic() - started
+            return result
+    if result is None:
+        result = env.runtime_state()
     excluded = _independent_bounds(env)
     for oid,obj in result['objects'].items():
         prim=env._prim(oid)
@@ -328,7 +408,23 @@ def runtime_state(env):
         # navigation label: it can merge finer rooms and overlapping floors even
         # when this object has not moved. Live bounds alone do not establish a
         # different semantic room, so do not guess without a floor-aware mapper.
+    measured = time.monotonic()
     runtime_navigation_geometry(env, result['objects'])
+    if reusable and generation == identity.generation and (roots, ()) in identity.values:
+        import marshal
+        data = {oid: (obj['geometry'], obj['interaction_position'])
+                for oid, obj in result['objects'].items()}
+        try:
+            payload = marshal.dumps(data)
+            if marshal.loads(payload) == data:
+                identity.geometry = (key, payload)
+        except (TypeError, ValueError):
+            identity.geometry = None
+    profile = getattr(env, '_frame_profile', None)
+    if profile is not None:
+        profile['geometry_reads'] += 1
+        profile['geometry_s'] += measured - started
+        profile['navigation_s'] += time.monotonic() - measured
     result['robot_pose']=env.get_agent_pose()
     result['floor_heights']={r['room_id']:r.get('floor_height',env._floor_height) for r in env._metadata['rooms']}
     return result

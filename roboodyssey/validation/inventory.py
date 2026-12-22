@@ -9,6 +9,11 @@ DOCUMENT = 'docs/FILE_MAP.md'
 # This is the one maintained purpose registry. Tree, links and symbols
 # are derived from files, so documentation cannot silently omit a new source.
 PURPOSES = {
+    'roboodyssey/contracts/swept.py': '运动路径扫掠碰撞检查。',
+    'roboodyssey/runtime/session_prefix.py': '验证连续会话前缀、历史事件和序列衔接。',
+    'roboodyssey/runtime/visual_gate.py': '对可视化观测执行可读性和风险门控。',
+    'tests/test_fps_candidate.py': '固定动作时钟与帧状态隔离回归。',
+    'tests/test_fps_archive.py': '异步观测归档顺序、校验和与异常传播回归。',
     'tests/test_pr4_runtime_integration.py': '协议迁移、显式外部 Agent、独立场景本体及传感器插件共存回归。',
     'tests/test_data_api_compatibility.py': 'SceneSpec 与 SceneVersion 公共入口分派、tar、哈希与混合格式拒绝回归。',
     '.gitattributes': '保留固定 SHA-256 的生成 USD 层字节，仅豁免这些资产的文件末尾空行检查。',

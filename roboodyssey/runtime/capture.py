@@ -8,6 +8,34 @@ from ..artifacts.layout import json_digest, sha256_file, write_json, safe_id
 from ..contracts.snapshots import state_version
 
 
+class OrderedWriter:
+    """One writer, at most two outstanding frames. Drain even on interruption."""
+    def __init__(self, archive):
+        from concurrent.futures import ThreadPoolExecutor
+        from collections import deque
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='frame-archive')
+        self.pending = deque()
+        self.archive = archive
+        if type(archive) is ObservationArchive:
+            self.archive = ObservationArchive(archive.root)
+            self.archive.compact = True
+
+    def submit(self, observation, context):
+        from copy import deepcopy
+        if len(self.pending) == 2:
+            self.pending.popleft().result()
+        # The context factory owns the state copy, sensor buffers can be reused.
+        frozen = deepcopy(observation)
+        self.pending.append(self.pool.submit(self.archive.save, frozen, **context))
+
+    def close(self):
+        try:
+            while self.pending:
+                self.pending.popleft().result()
+        finally:
+            self.pool.shutdown(wait=True)
+
+
 class ObservationArchive:
     def __init__(self, root):
         self.root = Path(root)
@@ -38,14 +66,23 @@ class ObservationArchive:
             np.save(file, array, allow_pickle=False)
             depth = {'file': file.relative_to(self.root.parent).as_posix(), 'sha256': sha256_file(file),
                      'shape': list(array.shape), 'dtype': str(array.dtype)}
-        version = state_version(state, source='actual')
+        import hashlib
+        compact = getattr(self, 'compact', False)
+        canonical = json.dumps(state, ensure_ascii=False, sort_keys=True,
+                               separators=(',', ':'), allow_nan=False).encode('utf-8')
+        version = hashlib.sha256(b'{"source":"actual","state":' + canonical + b'}').hexdigest()
         state_file = self.root/'states'/(version+'.json')
-        if not state_file.exists():
+        if not compact and not state_file.exists():
             write_json(state_file, state)
+        elif not state_file.exists():
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = state_file.with_suffix('.json.tmp')
+            tmp.write_bytes(canonical + bytes([10]))
+            tmp.replace(state_file)
         record = {'schema_version': 1, 'scene_id': scene_id, 'session_id': session_id,
                   'task_id': task_id, 'frame_id': frame_id, 'timing': dict(timing),
                   'state_source': 'actual', 'state_version': version,
-                  'state_content_sha256': json_digest(state, allow_nan=False),
+                  'state_content_sha256': hashlib.sha256(canonical).hexdigest(),
                   'state_file': state_file.relative_to(self.root.parent).as_posix(),
                   'state_sha256': sha256_file(state_file), 'camera_pose': camera_pose,
                   'pose': observation.get('pose'), 'images': images, 'depth': depth,

@@ -38,11 +38,41 @@ def append(path, value):
         stream.write(json.dumps(value, ensure_ascii=False, allow_nan=False) + "\n")
 
 
+class FrameState:
+    """Own one pre-action snapshot. Consumers always get independent copies."""
+    def __init__(self, read, enabled):
+        self.read = read
+        self.enabled = enabled
+        self.snapshot = None
+        self.seconds = 0.0
+        self.calls = 0
+
+    def __call__(self):
+        start = time.monotonic()
+        if self.snapshot is None:
+            value = self.read()
+            self.calls += 1
+            if self.enabled:
+                self.snapshot = value
+        if self.enabled:
+            # Serialize only the internal normalized graph, never unpickle external data.
+            import pickle
+            if not hasattr(self, '_payload'):
+                self._payload = pickle.dumps(self.snapshot, protocol=5)
+            result = pickle.loads(self._payload)
+        else:
+            result = value
+        self.seconds += time.monotonic() - start
+        return result
+
+
 def actual_state(env: RequestEnvironment, cache):
     raw = env.runtime_state_v5()
-    raw = deepcopy(raw)
+    owned = hasattr(env, '_frame_profile') and hasattr(env, 'step_without_observation')
+    if not owned:
+        raw = dict(raw)
     raw.setdefault("robot_pose", env.get_agent_pose())
-    return normalize_state(cache, raw)
+    return normalize_state(cache, raw, owned=owned)
 
 
 def public_observation(observation, cache, ledger):
@@ -395,6 +425,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                     capture = lambda: capture_observation(env)
                     if runner.private_policy and requirements:
                         capture = lambda: env.observe_with_evidence(requirements)
+                    fast = getattr(runner.observations, 'fixed_actions', False)
                     runner._begin_observations(
                         task["task_id"],
                         capture,
@@ -403,10 +434,17 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                     if runner.observation_archive is not None:
                         runner._capture_context = lambda: {
                             'scene_id': scene_id, 'session_id': session.session_id,
-                            'task_id': task['task_id'], 'state': actual_state(env, cache),
+                            'task_id': task['task_id'], 'state': frame_state(),
                             'camera_pose': env.get_camera_pose() if hasattr(env, 'get_camera_pose') else None,
                         }
                     stop_reason = "step_limit"
+                    if fast and runner.private_policy:
+                        # Only the internal history graph is serialized. History grows
+                        # at task boundaries, after this loop. Isolate policy mutations.
+                        import pickle
+                        policy_type = type(getattr(runner.agent, 'policy', None))
+                        needs_history = policy_type.__dict__.get('needs_full_history', True)
+                        history_bytes = pickle.dumps(history if needs_history else [], protocol=5)
                     for step in range(runner.max_steps):
                         clock.check()
                         if (
@@ -424,6 +462,10 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                                 instruction=task["instruction"],
                                 task_type="long_horizon",
                             )
+                        frame_started = time.monotonic()
+                        if fast and hasattr(env, 'begin_frame_profile'):
+                            env.begin_frame_profile()
+                        frame_state = FrameState(lambda: actual_state(env, cache), fast)
                         observation, evidence = runner.observations.take(
                             runner.wait_callback
                         )
@@ -432,7 +474,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                             ledger = repair["name_ledger"]
                         checks = None
                         if visual:
-                            checks = visual_gate.assess(gt['goals'], actual_state(env, cache), evidence, observation.get('depth'))
+                            checks = visual_gate.assess(gt['goals'], frame_state(), evidence, observation.get('depth'))
                         observations.extend(evidence)
                         poses.append(deepcopy(env.get_agent_pose()))
                         if isinstance(dynamic_navigation, NativeNavigation):
@@ -444,22 +486,25 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                             step=step,
                         )
                         request_started = time.monotonic()
+                        context_started = time.monotonic()
                         if runner.private_policy:
                             runner._set_policy_context(
                                 scene_id=scene_id, session_id=session.session_id,
                                 task=deepcopy(task), ground_truth=deepcopy(gt),
-                                state=actual_state(env, cache), history=deepcopy(history),
+                                state=frame_state(), history=(pickle.loads(history_bytes)
+                                    if fast else deepcopy(history)),
                                 cache=deepcopy(cache), ledger=deepcopy(ledger),
                                 poses=deepcopy(poses), actions=deepcopy(actions),
                                 observations=deepcopy(observations),
                                 feedback=deepcopy(actions[-1]['result']) if actions else None,
                                 reference=metric_grid, metric_reference=deepcopy(metric_reference),
                                 navigation_history=dynamic_navigation,
-                                **({'visual_training': deepcopy(checks), 'route_probe': visual_gate.route_probe(env, actual_state(env, cache), gt['goals'])} if visual else {}),
+                                **({'visual_training': deepcopy(checks), 'route_probe': visual_gate.route_probe(env, frame_state(), gt['goals'])} if visual else {}),
                                 raw_public_observation=public_observation(observation, cache, ledger),
                                 navigation_snapshot=deepcopy(env.evaluation_navigation())
                                 if hasattr(env, 'evaluation_navigation') else None,
                             )
+                        context_finished = time.monotonic()
                         response = runner._request(
                             {
                                 "type": "step",
@@ -475,9 +520,9 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                                 "response_mode": task["response_mode"],
                                 "current_time": task["issued_at"],
                                 "depends_on": task["depends_on"],
-                                "observation": _jsonable(
-                                    public_observation(observation, cache, ledger)
-                                ),
+                                "observation": (public_observation(observation, cache, ledger)
+                                                if fast and runner.private_policy else
+                                                _jsonable(public_observation(observation, cache, ledger))),
                                 "memory": memory,
                                 "sequence_context": sequence_context,
                                 "allowed_actions": [
@@ -521,7 +566,7 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                             action if isinstance(action, str) else action.get("action")
                         )
                         pose = deepcopy(env.get_agent_pose())
-                        action_before = actual_state(env, cache)
+                        action_before = frame_state()
                         collision_before = (
                             collision_digest(env.evaluation_navigation())
                             if isinstance(metric_grid, TransferReference) or (navigation_task and metric_grid is not None)
@@ -558,6 +603,8 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                             _, _, terminated, truncated, info = env.step(resolved)
                         action_elapsed = time.monotonic() - action_started
                         action_seconds += action_elapsed
+                        if fast:
+                            runner.observations.commit_action()
                         reset_executed = (
                             name == "reset"
                             and (not forbidden)
@@ -565,7 +612,9 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                         )
                         if reset_executed:
                             resets += 1
+                        state_started = time.monotonic()
                         state = actual_state(env, cache)
+                        state_finished = time.monotonic()
                         event = {
                             "task_id": task["task_id"],
                             "task_step": step,
@@ -617,6 +666,26 @@ def run_requests(runner, scene_id, sessions, canonical_state, env_factory: Reque
                         evaluated = evaluate_request(
                             gt, state, poses, actions, observations, answer, navigation=arrival_route
                         )
+                        if fast:
+                            finished = time.monotonic()
+                            timing = observation['timing']
+                            runner._audit_observation(
+                                'kinematic_profile', frame_id=timing['frame_id'],
+                                capture_s=timing['capture_seconds'],
+                                archive_and_setup_s=request_started - timing['captured_monotonic_s'],
+                                request_s=request_elapsed,
+                                nested_context_s=context_finished - context_started,
+                                nested_archive_submit_s=getattr(runner, '_archive_submit_s', 0.),
+                                before_action_s=action_started - request_started - request_elapsed,
+                                action_s=action_elapsed,
+                                after_action_s=state_started - action_started - action_elapsed,
+                                state_s=state_finished - state_started,
+                                audit_and_evaluation_s=finished - state_finished,
+                                total_s=finished - frame_started,
+                                nested_pre_state_s=frame_state.seconds,
+                                pre_state_reads=frame_state.calls,
+                                nested_isaac=env.end_frame_profile()
+                                if hasattr(env, 'end_frame_profile') else {})
                         if evaluated["success"]:
                             stop_reason = "success"
                             break

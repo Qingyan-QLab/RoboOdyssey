@@ -90,3 +90,12 @@ OpenAI-compatible VLM 适配器使用无状态 chat-completions 请求。
 同序列跨 Session 保持会话；不维护或返回显式记忆。其输入与服务端存储策略见
 [API Agent 专题](https://github.com/Qingyan-QLab/RoboOdyssey-Agent-Integrations/blob/main/docs/OPENAI_API_AGENT.md)。
 HoloAgent 网关须实际处理并原样确认 run_id，适配器不会替远端伪造确认。
+
+### Opt-in kinematic synthesis
+
+Set `ODYSSEY_KINEMATIC_2HZ=1` for an in-process policy using the default
+observation clock. Each completed decision advances simulation time by 0.5 s.
+Frames carry `timebase=kinematic_action_v1`, `simulation_time_s` and
+`simulation_dt_s`. Use differences between `captured_monotonic_s` values
+to measure wall-clock throughput. The subprocess observation stream keeps
+its wall-clock schedule. Leave the variable unset for normal evaluation.

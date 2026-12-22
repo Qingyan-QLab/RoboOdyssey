@@ -16,9 +16,10 @@ from .state import geometry, location_signature
 class RuntimeContractError(ValueError):
     """Invalid or insufficient authoritative evidence; invalidate the affected run."""
 
-def normalize_state(cache, state):
+def normalize_state(cache, state, *, owned=False):
     if not isinstance(state, dict): raise RuntimeContractError('authoritative state must be an object')
-    state = deepcopy(state)
+    if not owned:
+        state = deepcopy(state)
     if not isinstance(state.get('objects'), dict): raise RuntimeContractError('authoritative objects missing')
     for oid, cached in cache['objects'].items():
         obj = state['objects'].get(oid)
@@ -42,7 +43,9 @@ def normalize_state(cache, state):
             raise RuntimeContractError('invalid authoritative held/room state: ' + oid)
         if 'held_object' in state and obj['held'] != (state['held_object'] == oid):
             raise RuntimeContractError('authoritative held flag conflicts with held_object')
-        try: obj['geometry'] = geometry(obj)
+        try:
+            if not owned or 'pose' in obj or 'geometry' not in obj:
+                obj['geometry'] = geometry(obj)
         except (TypeError, KeyError, ValueError) as exc: raise RuntimeContractError('invalid authoritative geometry: ' + oid) from exc
         box = obj['geometry'].get('world_aabb', {})
         if not isinstance(box, dict) or set(box) != {'min', 'max'} or any(not isinstance(box[k], (list,tuple)) or len(box[k]) != 3 or any(type(v) not in (int,float) or not math.isfinite(v) for v in box[k]) for k in box):
